@@ -1,0 +1,1770 @@
+import {
+  collectCommitsSorted,
+  findMergeBase,
+  generateCommitHash,
+  getAheadBehind,
+  getCurrentBranch,
+  getHeadCommitHash,
+  getHeadTree,
+  isAncestor,
+  shortHash,
+} from './dag.ts';
+import {
+  computeFileDiff,
+  diffTrees,
+  hasConflictMarkers,
+  threeWayMergeText,
+} from './diff.ts';
+import type {
+  CommandExecutionResult,
+  FileDiff,
+  FileStatusItem,
+  GitCommit,
+  GitRepoState,
+  PullRequest,
+  PullRequestReviewState,
+  TerminalLine,
+  WorkingTreeStatus,
+} from './types.ts';
+
+/** 状態オブジェクトを安全にディープコピーする */
+export function cloneRepoState(state: GitRepoState): GitRepoState {
+  return structuredClone(state);
+}
+
+/** コミット時刻を再現性のある単調増加タイムスタンプで採番する */
+function nextTimestamp(state: GitRepoState): number {
+  state.historyCounter += 1;
+  // 2026年1月1日を基準に1分刻みで進めることで履歴順序と表示を安定させる
+  return 1767225600000 + state.historyCounter * 60_000;
+}
+
+/** 初期リポジトリ状態を作成する */
+export function createInitialRepo(options: {
+  owner?: string;
+  repoName: string;
+  files: Record<string, string>;
+  initialMessage?: string;
+  author?: string;
+  withRemote?: boolean;
+}): GitRepoState {
+  const owner = options.owner ?? 'gitrole-quest';
+  const defaultBranch = 'main';
+  const initialTree = { ...options.files };
+  const message = options.initialMessage ?? 'chore: 初期リポジトリを作成';
+  const author = options.author ?? 'gitrole-bot';
+  const initialHash = generateCommitHash([], message, initialTree, 1);
+
+  const initialCommit: GitCommit = {
+    hash: initialHash,
+    parents: [],
+    message,
+    author,
+    timestamp: 1767225600000,
+    tree: { ...initialTree },
+  };
+
+  const withRemote = options.withRemote ?? true;
+
+  return {
+    owner,
+    repoName: options.repoName,
+    defaultBranch,
+    head: { type: 'branch', branch: defaultBranch },
+    branches: { [defaultBranch]: initialHash },
+    remoteTracking: withRemote ? { [defaultBranch]: initialHash } : {},
+    commits: { [initialHash]: initialCommit },
+    index: { ...initialTree },
+    workingDir: { ...initialTree },
+    mergeState: null,
+    remote: {
+      branches: withRemote ? { [defaultBranch]: initialHash } : {},
+      commits: withRemote ? { [initialHash]: structuredClone(initialCommit) } : {},
+      pullRequests: [],
+      nextPrNumber: 1,
+    },
+    historyCounter: 1,
+    conflictsEncountered: 0,
+  };
+}
+
+/** ワーキングツリーのファイルを編集・作成して新しい状態を返す */
+export function writeWorkingFile(
+  state: GitRepoState,
+  filePath: string,
+  content: string,
+): GitRepoState {
+  const next = cloneRepoState(state);
+  const cleaned = filePath.trim().replace(/^\/+/, '');
+  if (!cleaned) {
+    return next;
+  }
+  next.workingDir[cleaned] = content;
+  return next;
+}
+
+/** ワーキングツリーからファイルを削除して新しい状態を返す */
+export function deleteWorkingFile(state: GitRepoState, filePath: string): GitRepoState {
+  const next = cloneRepoState(state);
+  delete next.workingDir[filePath];
+  return next;
+}
+
+/** 現在のワーキングツリー・ステージング・ブランチ差分状態を構造化して返す */
+export function getWorkingTreeStatus(state: GitRepoState): WorkingTreeStatus {
+  const branch = getCurrentBranch(state);
+  const headHash = getHeadCommitHash(state);
+  const headTree = getHeadTree(state);
+
+  let ahead = 0;
+  let behind = 0;
+  let hasUpstream = false;
+  if (branch && state.remoteTracking[branch]) {
+    hasUpstream = true;
+    const ab = getAheadBehind(state.commits, headHash, state.remoteTracking[branch]);
+    ahead = ab.ahead;
+    behind = ab.behind;
+  }
+
+  const conflictedSet = new Set(state.mergeState?.conflictedFiles ?? []);
+  const staged: FileStatusItem[] = [];
+  const unstaged: FileStatusItem[] = [];
+  const untracked: string[] = [];
+
+  // HEAD vs Index -> Staged
+  const headIndexPaths = Array.from(
+    new Set([...Object.keys(headTree), ...Object.keys(state.index)]),
+  ).sort();
+  for (const path of headIndexPaths) {
+    if (conflictedSet.has(path)) continue;
+    const inHead = headTree[path];
+    const inIndex = state.index[path];
+    if (inHead === undefined && inIndex !== undefined) {
+      staged.push({ path, kind: 'added' });
+    } else if (inHead !== undefined && inIndex === undefined) {
+      staged.push({ path, kind: 'deleted' });
+    } else if (inHead !== inIndex) {
+      staged.push({ path, kind: 'modified' });
+    }
+  }
+
+  // Index vs WorkingDir -> Unstaged / Untracked
+  const indexWorkPaths = Array.from(
+    new Set([...Object.keys(state.index), ...Object.keys(state.workingDir)]),
+  ).sort();
+  for (const path of indexWorkPaths) {
+    if (conflictedSet.has(path)) continue;
+    const inIndex = state.index[path];
+    const inWork = state.workingDir[path];
+    if (inIndex === undefined && inWork !== undefined) {
+      untracked.push(path);
+    } else if (inIndex !== undefined && inWork === undefined) {
+      unstaged.push({ path, kind: 'deleted' });
+    } else if (inIndex !== inWork) {
+      unstaged.push({ path, kind: 'modified' });
+    }
+  }
+
+  const conflicted = [...conflictedSet].sort();
+  const isClean =
+    staged.length === 0 &&
+    unstaged.length === 0 &&
+    untracked.length === 0 &&
+    conflicted.length === 0 &&
+    state.mergeState === null;
+
+  return {
+    branch,
+    headHash,
+    ahead,
+    behind,
+    hasUpstream,
+    staged,
+    unstaged,
+    untracked,
+    conflicted,
+    isClean,
+  };
+}
+
+/** 特定コミットの祖先グラフから不足しているコミットをコピーする */
+function copyReachableCommits(
+  source: Record<string, GitCommit>,
+  target: Record<string, GitCommit>,
+  tipHash: string,
+): void {
+  const stack = [tipHash];
+  while (stack.length > 0) {
+    const hash = stack.pop()!;
+    if (target[hash] || !source[hash]) continue;
+    target[hash] = structuredClone(source[hash]);
+    for (const parent of source[hash].parents) {
+      stack.push(parent);
+    }
+  }
+}
+
+/** ref文字列（ブランチ名 / origin/xxx / HEAD / 短縮ハッシュ）をコミットハッシュへ解決する */
+export function resolveRef(state: GitRepoState, ref: string): string | null {
+  if (ref === 'HEAD') {
+    return getHeadCommitHash(state);
+  }
+  if (state.branches[ref]) {
+    return state.branches[ref];
+  }
+  if (ref.startsWith('origin/')) {
+    const remoteBranch = ref.slice('origin/'.length);
+    if (state.remoteTracking[remoteBranch]) {
+      return state.remoteTracking[remoteBranch];
+    }
+  }
+  if (state.remoteTracking[ref]) {
+    return state.remoteTracking[ref];
+  }
+  if (state.commits[ref]) {
+    return ref;
+  }
+  const matched = Object.keys(state.commits).find((h) => h.startsWith(ref) && ref.length >= 4);
+  return matched ?? null;
+}
+
+/** git status 出力を生成 */
+export function gitStatus(state: GitRepoState): CommandExecutionResult {
+  const st = getWorkingTreeStatus(state);
+  const lines: TerminalLine[] = [];
+
+  if (st.branch) {
+    lines.push({ text: `On branch ${st.branch}`, tone: 'info' });
+  } else {
+    lines.push({ text: `HEAD detached at ${shortHash(st.headHash)}`, tone: 'warning' });
+  }
+
+  if (st.hasUpstream && st.branch) {
+    if (st.ahead === 0 && st.behind === 0) {
+      lines.push({ text: `Your branch is up to date with 'origin/${st.branch}'.`, tone: 'muted' });
+    } else if (st.ahead > 0 && st.behind === 0) {
+      lines.push({
+        text: `Your branch is ahead of 'origin/${st.branch}' by ${st.ahead} commit(s).`,
+        tone: 'info',
+      });
+      lines.push({ text: '  (use "git push" to publish your local commits)', tone: 'muted' });
+    } else if (st.ahead === 0 && st.behind > 0) {
+      lines.push({
+        text: `Your branch is behind 'origin/${st.branch}' by ${st.behind} commit(s).`,
+        tone: 'warning',
+      });
+      lines.push({ text: '  (use "git pull" to update your local branch)', tone: 'muted' });
+    } else {
+      lines.push({
+        text: `Your branch and 'origin/${st.branch}' have diverged (${st.ahead} ahead, ${st.behind} behind).`,
+        tone: 'warning',
+      });
+      lines.push({ text: '  (use "git pull" to merge the remote branch into yours)', tone: 'muted' });
+    }
+  }
+
+  if (state.mergeState) {
+    if (st.conflicted.length > 0) {
+      lines.push({ text: 'You have unmerged paths.', tone: 'error' });
+      lines.push({
+        text: '  (コンフリクトをエディタで解消して保存し、"git add <ファイル名>" → "git commit" を実行してください)',
+        tone: 'muted',
+      });
+    } else {
+      lines.push({
+        text: 'All conflicts fixed but you are still merging.',
+        tone: 'success',
+      });
+      lines.push({ text: '  (use "git commit" to conclude merge)', tone: 'muted' });
+    }
+  }
+
+  if (st.staged.length > 0) {
+    lines.push({ text: '' });
+    lines.push({ text: 'Changes to be committed:', tone: 'default' });
+    lines.push({ text: '  (use "git restore --staged <file>..." to unstage)', tone: 'muted' });
+    for (const item of st.staged) {
+      const label =
+        item.kind === 'added' ? 'new file:' : item.kind === 'deleted' ? 'deleted:' : 'modified:';
+      lines.push({ text: `\t${label.padEnd(11)} ${item.path}`, tone: 'success' });
+    }
+  }
+
+  if (st.conflicted.length > 0) {
+    lines.push({ text: '' });
+    lines.push({ text: 'Unmerged paths:', tone: 'error' });
+    lines.push({ text: '  (use "git add <file>..." to mark resolution)', tone: 'muted' });
+    for (const file of st.conflicted) {
+      lines.push({ text: `\tboth modified:   ${file}`, tone: 'error' });
+    }
+  }
+
+  if (st.unstaged.length > 0) {
+    lines.push({ text: '' });
+    lines.push({ text: 'Changes not staged for commit:', tone: 'default' });
+    lines.push({ text: '  (use "git add <file>..." to update what will be committed)', tone: 'muted' });
+    for (const item of st.unstaged) {
+      const label = item.kind === 'deleted' ? 'deleted:' : 'modified:';
+      lines.push({ text: `\t${label.padEnd(11)} ${item.path}`, tone: 'error' });
+    }
+  }
+
+  if (st.untracked.length > 0) {
+    lines.push({ text: '' });
+    lines.push({ text: 'Untracked files:', tone: 'default' });
+    lines.push({ text: '  (use "git add <file>..." to include in what will be committed)', tone: 'muted' });
+    for (const file of st.untracked) {
+      lines.push({ text: `\t${file}`, tone: 'error' });
+    }
+  }
+
+  if (st.isClean) {
+    lines.push({ text: '' });
+    lines.push({ text: 'nothing to commit, working tree clean', tone: 'muted' });
+  }
+
+  return { state, lines, exitCode: 0, action: 'status' };
+}
+
+/** git add 実装 */
+export function gitAdd(state: GitRepoState, targets: string[]): CommandExecutionResult {
+  if (targets.length === 0) {
+    return {
+      state,
+      lines: [
+        { text: 'Nothing specified, nothing added.', tone: 'warning' },
+        { text: 'ヒント: "git add ." または "git add <ファイル名>" を実行してください。', tone: 'muted' },
+      ],
+      exitCode: 1,
+      action: 'add',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  const stageAll = targets.some((t) => t === '.' || t === '-A' || t === '--all');
+  const targetFiles = stageAll
+    ? Array.from(new Set([...Object.keys(next.workingDir), ...Object.keys(next.index)])).sort()
+    : targets.map((t) => t.replace(/^\.\//, ''));
+
+  const unresolvedConflictFiles: string[] = [];
+  const missingFiles: string[] = [];
+  const stagedNames: string[] = [];
+
+  for (const file of targetFiles) {
+    const inWork = next.workingDir[file];
+    const inIndex = next.index[file];
+
+    if (inWork === undefined && inIndex === undefined) {
+      missingFiles.push(file);
+      continue;
+    }
+
+    // コンフリクト中ファイルにマーカーが残っている場合は安全に案内して止める
+    if (
+      next.mergeState?.conflictedFiles.includes(file) &&
+      inWork !== undefined &&
+      hasConflictMarkers(inWork)
+    ) {
+      unresolvedConflictFiles.push(file);
+      continue;
+    }
+
+    if (inWork === undefined) {
+      delete next.index[file];
+      stagedNames.push(file);
+    } else if (inWork !== inIndex || next.mergeState?.conflictedFiles.includes(file)) {
+      next.index[file] = inWork;
+      stagedNames.push(file);
+    }
+
+    if (next.mergeState) {
+      next.mergeState.conflictedFiles = next.mergeState.conflictedFiles.filter((f) => f !== file);
+    }
+  }
+
+  if (missingFiles.length > 0) {
+    return {
+      state,
+      lines: missingFiles.map((f) => ({
+        text: `fatal: pathspec '${f}' did not match any files`,
+        tone: 'error' as const,
+      })),
+      exitCode: 128,
+      action: 'add',
+    };
+  }
+
+  if (unresolvedConflictFiles.length > 0) {
+    return {
+      state,
+      lines: [
+        {
+          text: `error: ${unresolvedConflictFiles.join(', ')} にコンフリクトマーカー（<<<<<<< / ======= / >>>>>>>）が残っています。`,
+          tone: 'error',
+        },
+        {
+          text: 'ヒント: Code タブのエディタでマーカーを削除して内容を統合・保存してから、再度 git add を実行してください。',
+          tone: 'warning',
+        },
+      ],
+      exitCode: 1,
+      action: 'add',
+    };
+  }
+
+  const lines: TerminalLine[] = [];
+  if (stagedNames.length === 0) {
+    lines.push({ text: 'ステージ対象の変更はありませんでした。', tone: 'muted' });
+  } else {
+    lines.push({
+      text: `ステージング完了: ${stagedNames.join(', ')}`,
+      tone: 'success',
+    });
+    if (next.mergeState && next.mergeState.conflictedFiles.length === 0) {
+      lines.push({
+        text: 'すべてのコンフリクトが解消されました。"git commit -m \\"merge: コンフリクトを解消\\"" でマージを完了できます。',
+        tone: 'info',
+      });
+    }
+  }
+
+  return { state: next, lines, exitCode: 0, action: 'add' };
+}
+
+/** git restore / git restore --staged */
+export function gitRestore(
+  state: GitRepoState,
+  targets: string[],
+  staged: boolean,
+): CommandExecutionResult {
+  if (targets.length === 0) {
+    return {
+      state,
+      lines: [{ text: 'error: 復元するファイル名を指定してください（例: git restore README.md）', tone: 'error' }],
+      exitCode: 1,
+      action: 'restore',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  const headTree = getHeadTree(next);
+  const files =
+    targets.includes('.')
+      ? Array.from(new Set([...Object.keys(headTree), ...Object.keys(next.index), ...Object.keys(next.workingDir)]))
+      : targets;
+
+  for (const file of files) {
+    if (staged) {
+      if (headTree[file] === undefined) {
+        delete next.index[file];
+      } else {
+        next.index[file] = headTree[file];
+      }
+    } else {
+      if (next.index[file] === undefined) {
+        return {
+          state,
+          lines: [{ text: `error: pathspec '${file}' did not match any file(s) known to git`, tone: 'error' }],
+          exitCode: 1,
+          action: 'restore',
+        };
+      }
+      next.workingDir[file] = next.index[file];
+    }
+  }
+
+  return {
+    state: next,
+    lines: [
+      {
+        text: staged
+          ? `ステージングを取り消しました: ${targets.join(', ')}`
+          : `ワーキングツリーの変更を元に戻しました: ${targets.join(', ')}`,
+        tone: 'info',
+      },
+    ],
+    exitCode: 0,
+    action: 'restore',
+  };
+}
+
+/** git commit 実装 */
+export function gitCommit(
+  state: GitRepoState,
+  message: string,
+  author = 'you',
+): CommandExecutionResult {
+  const trimmed = message.trim();
+  if (!trimmed) {
+    return {
+      state,
+      lines: [
+        { text: 'Aborting commit due to empty commit message.', tone: 'error' },
+        { text: 'ヒント: git commit -m "変更内容のメッセージ" のように指定してください。', tone: 'muted' },
+      ],
+      exitCode: 1,
+      action: 'commit',
+    };
+  }
+
+  if (state.mergeState && state.mergeState.conflictedFiles.length > 0) {
+    return {
+      state,
+      lines: [
+        { text: 'error: Committing is not possible because you have unmerged files.', tone: 'error' },
+        {
+          text: `未解消ファイル: ${state.mergeState.conflictedFiles.join(', ')}`,
+          tone: 'warning',
+        },
+        {
+          text: 'ヒント: エディタでコンフリクトを解消・保存し、git add してから git commit してください。',
+          tone: 'muted',
+        },
+      ],
+      exitCode: 128,
+      action: 'commit',
+    };
+  }
+
+  // インデックス内にコンフリクトマーカーが残っていないか最終チェック
+  for (const [path, content] of Object.entries(state.index)) {
+    if (hasConflictMarkers(content)) {
+      return {
+        state,
+        lines: [
+          {
+            text: `error: '${path}' にコンフリクトマーカーが残っているためコミットできません。`,
+            tone: 'error',
+          },
+        ],
+        exitCode: 1,
+        action: 'commit',
+      };
+    }
+  }
+
+  const st = getWorkingTreeStatus(state);
+  const isCompletingMerge = state.mergeState !== null;
+
+  if (st.staged.length === 0 && !isCompletingMerge) {
+    const hints: TerminalLine[] = [
+      { text: `On branch ${st.branch ?? 'HEAD'}`, tone: 'muted' },
+      { text: 'nothing to commit (変更をステージングしてからコミットしてください)', tone: 'warning' },
+    ];
+    if (st.unstaged.length > 0 || st.untracked.length > 0) {
+      hints.push({
+        text: 'ヒント: 先に "git add ." または "git add <ファイル名>" を実行してください。',
+        tone: 'info',
+      });
+    }
+    return { state, lines: hints, exitCode: 1, action: 'commit' };
+  }
+
+  const next = cloneRepoState(state);
+  const headHash = getHeadCommitHash(next);
+  const parents = isCompletingMerge
+    ? [headHash, next.mergeState!.targetCommitHash]
+    : [headHash];
+
+  const timestamp = nextTimestamp(next);
+  const tree = { ...next.index };
+  const newHash = generateCommitHash(parents, trimmed, tree, next.historyCounter);
+  const diffs = diffTrees(next.commits[headHash].tree, tree);
+  const totalAdd = diffs.reduce((acc, d) => acc + d.additions, 0);
+  const totalDel = diffs.reduce((acc, d) => acc + d.deletions, 0);
+
+  next.commits[newHash] = {
+    hash: newHash,
+    parents,
+    message: trimmed,
+    author,
+    timestamp,
+    tree,
+  };
+
+  if (next.head.type === 'branch') {
+    next.branches[next.head.branch] = newHash;
+  } else {
+    next.head = { type: 'detached', hash: newHash };
+  }
+
+  next.mergeState = null;
+
+  const branchLabel = next.head.type === 'branch' ? next.head.branch : 'detached HEAD';
+  const lines: TerminalLine[] = [
+    { text: `[${branchLabel} ${shortHash(newHash)}] ${trimmed}`, tone: 'success' },
+    {
+      text: ` ${diffs.length} file(s) changed, ${totalAdd} insertion(s)(+), ${totalDel} deletion(s)(-)`,
+      tone: 'muted',
+    },
+  ];
+
+  return {
+    state: next,
+    lines,
+    exitCode: 0,
+    action: 'commit',
+    meta: { branch: branchLabel, commitHash: newHash },
+  };
+}
+
+/** ブランチ名バリデーション */
+function isValidBranchName(name: string): boolean {
+  if (!name || name.startsWith('-') || name.includes('..') || name.includes(' ') || name.endsWith('/')) {
+    return false;
+  }
+  return /^[a-zA-Z0-9._/-]+$/.test(name);
+}
+
+/** git branch 実装 */
+export function gitBranch(
+  state: GitRepoState,
+  args: string[],
+): CommandExecutionResult {
+  const showAll = args.includes('-a') || args.includes('--all');
+  const deleteFlagIndex = args.findIndex((a) => a === '-d' || a === '-D');
+
+  if (deleteFlagIndex !== -1) {
+    const target = args[deleteFlagIndex + 1];
+    if (!target) {
+      return {
+        state,
+        lines: [{ text: 'fatal: 削除するブランチ名を指定してください。', tone: 'error' }],
+        exitCode: 128,
+        action: 'branch',
+      };
+    }
+    const current = getCurrentBranch(state);
+    if (current === target) {
+      return {
+        state,
+        lines: [{ text: `error: Cannot delete branch '${target}' checked out at current HEAD`, tone: 'error' }],
+        exitCode: 1,
+        action: 'branch',
+      };
+    }
+    if (!state.branches[target]) {
+      return {
+        state,
+        lines: [{ text: `error: branch '${target}' not found.`, tone: 'error' }],
+        exitCode: 1,
+        action: 'branch',
+      };
+    }
+    const next = cloneRepoState(state);
+    const oldHash = shortHash(next.branches[target]);
+    delete next.branches[target];
+    return {
+      state: next,
+      lines: [{ text: `Deleted branch ${target} (was ${oldHash}).`, tone: 'success' }],
+      exitCode: 0,
+      action: 'branch',
+    };
+  }
+
+  const positional = args.filter((a) => !a.startsWith('-'));
+  if (positional.length === 0) {
+    const current = getCurrentBranch(state);
+    const lines: TerminalLine[] = [];
+    for (const name of Object.keys(state.branches).sort()) {
+      if (name === current) {
+        lines.push({ text: `* ${name}`, tone: 'success' });
+      } else {
+        lines.push({ text: `  ${name}`, tone: 'default' });
+      }
+    }
+    if (showAll) {
+      for (const rName of Object.keys(state.remoteTracking).sort()) {
+        lines.push({ text: `  remotes/origin/${rName}`, tone: 'error' });
+      }
+    }
+    return { state, lines, exitCode: 0, action: 'branch' };
+  }
+
+  const newBranch = positional[0];
+  if (!isValidBranchName(newBranch)) {
+    return {
+      state,
+      lines: [{ text: `fatal: '${newBranch}' is not a valid branch name.`, tone: 'error' }],
+      exitCode: 128,
+      action: 'branch',
+    };
+  }
+  if (state.branches[newBranch]) {
+    return {
+      state,
+      lines: [{ text: `fatal: a branch named '${newBranch}' already exists`, tone: 'error' }],
+      exitCode: 128,
+      action: 'branch',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  next.branches[newBranch] = getHeadCommitHash(next);
+  return {
+    state: next,
+    lines: [{ text: `ブランチ '${newBranch}' を作成しました。`, tone: 'success' }],
+    exitCode: 0,
+    action: 'branch',
+    meta: { branch: newBranch },
+  };
+}
+
+/** git switch / git checkout 実装 */
+export function gitSwitch(
+  state: GitRepoState,
+  branchName: string,
+  createNew: boolean,
+): CommandExecutionResult {
+  if (!branchName) {
+    return {
+      state,
+      lines: [{ text: 'fatal: 切り替え先のブランチ名を指定してください。', tone: 'error' }],
+      exitCode: 128,
+      action: 'switch',
+    };
+  }
+
+  if (state.mergeState) {
+    return {
+      state,
+      lines: [
+        { text: 'error: マージ処理中のためブランチを切り替えられません。先にコンフリクトを解消してコミットしてください。', tone: 'error' },
+      ],
+      exitCode: 1,
+      action: 'switch',
+    };
+  }
+
+  const next = cloneRepoState(state);
+
+  if (createNew) {
+    if (!isValidBranchName(branchName)) {
+      return {
+        state,
+        lines: [{ text: `fatal: '${branchName}' is not a valid branch name.`, tone: 'error' }],
+        exitCode: 128,
+        action: 'switch',
+      };
+    }
+    if (next.branches[branchName]) {
+      return {
+        state,
+        lines: [{ text: `fatal: a branch named '${branchName}' already exists`, tone: 'error' }],
+        exitCode: 128,
+        action: 'switch',
+      };
+    }
+    const headHash = getHeadCommitHash(next);
+    next.branches[branchName] = headHash;
+    next.head = { type: 'branch', branch: branchName };
+    return {
+      state: next,
+      lines: [{ text: `Switched to a new branch '${branchName}'`, tone: 'success' }],
+      exitCode: 0,
+      action: 'switch',
+      meta: { branch: branchName },
+    };
+  }
+
+  // ローカルに無くてリモート追跡ブランチがある場合は自動でトラッキングブランチを作成
+  let createdTracking = false;
+  if (!next.branches[branchName] && next.remoteTracking[branchName]) {
+    next.branches[branchName] = next.remoteTracking[branchName];
+    createdTracking = true;
+  }
+
+  if (!next.branches[branchName]) {
+    return {
+      state,
+      lines: [
+        { text: `fatal: invalid reference: ${branchName}`, tone: 'error' },
+        { text: `ヒント: 新規作成する場合は "git switch -c ${branchName}" を使用してください。`, tone: 'muted' },
+      ],
+      exitCode: 128,
+      action: 'switch',
+    };
+  }
+
+  const currentBranch = getCurrentBranch(next);
+  if (currentBranch === branchName) {
+    return {
+      state,
+      lines: [{ text: `Already on '${branchName}'`, tone: 'muted' }],
+      exitCode: 0,
+      action: 'switch',
+      meta: { branch: branchName },
+    };
+  }
+
+  const currentTree = getHeadTree(next);
+  const targetHash = next.branches[branchName];
+  const targetTree = next.commits[targetHash]?.tree ?? {};
+
+  // 未コミット変更が切り替え先で上書きされる場合は安全にブロック
+  const st = getWorkingTreeStatus(next);
+  const dirtyFiles = new Set([
+    ...st.staged.map((s) => s.path),
+    ...st.unstaged.map((s) => s.path),
+  ]);
+  const overwritten: string[] = [];
+  for (const file of dirtyFiles) {
+    if (currentTree[file] !== targetTree[file]) {
+      overwritten.push(file);
+    }
+  }
+  if (overwritten.length > 0) {
+    return {
+      state,
+      lines: [
+        { text: 'error: Your local changes to the following files would be overwritten by checkout:', tone: 'error' },
+        ...overwritten.map((f) => ({ text: `\t${f}`, tone: 'warning' as const })),
+        { text: 'Please commit your changes or restore them before you switch branches.', tone: 'muted' },
+      ],
+      exitCode: 1,
+      action: 'switch',
+    };
+  }
+
+  // ターゲットツリーへ切り替えつつ、衝突しない未追跡・未変更ファイルのみ保持
+  const nextWorking: Record<string, string> = { ...targetTree };
+  for (const u of st.untracked) {
+    if (nextWorking[u] === undefined) {
+      nextWorking[u] = next.workingDir[u];
+    }
+  }
+  for (const dirty of dirtyFiles) {
+    if (next.workingDir[dirty] !== undefined) {
+      nextWorking[dirty] = next.workingDir[dirty];
+    }
+  }
+
+  const nextIndex: Record<string, string> = { ...targetTree };
+  for (const s of st.staged) {
+    if (next.index[s.path] !== undefined) {
+      nextIndex[s.path] = next.index[s.path];
+    }
+  }
+
+  next.head = { type: 'branch', branch: branchName };
+  next.index = nextIndex;
+  next.workingDir = nextWorking;
+
+  const lines: TerminalLine[] = [];
+  if (createdTracking) {
+    lines.push({
+      text: `branch '${branchName}' set up to track 'origin/${branchName}'.`,
+      tone: 'info',
+    });
+  }
+  lines.push({ text: `Switched to branch '${branchName}'`, tone: 'success' });
+
+  return {
+    state: next,
+    lines,
+    exitCode: 0,
+    action: 'switch',
+    meta: { branch: branchName },
+  };
+}
+
+/** git merge 実装（Fast-Forward / 3-wayマージ / コンフリクト発生） */
+export function gitMerge(
+  state: GitRepoState,
+  targetRef: string,
+  author = 'you',
+): CommandExecutionResult {
+  if (!targetRef) {
+    return {
+      state,
+      lines: [{ text: 'fatal: マージ元のブランチ名を指定してください（例: git merge feature/login）', tone: 'error' }],
+      exitCode: 128,
+      action: 'merge',
+    };
+  }
+
+  if (state.mergeState) {
+    return {
+      state,
+      lines: [{ text: 'error: Merging is not possible because you have unmerged files.', tone: 'error' }],
+      exitCode: 128,
+      action: 'merge',
+    };
+  }
+
+  const st = getWorkingTreeStatus(state);
+  if (st.staged.length > 0 || st.unstaged.length > 0) {
+    return {
+      state,
+      lines: [
+        { text: 'error: 未コミットの変更があるためマージできません。先に commit または restore してください。', tone: 'error' },
+      ],
+      exitCode: 1,
+      action: 'merge',
+    };
+  }
+
+  const targetHash = resolveRef(state, targetRef);
+  if (!targetHash) {
+    return {
+      state,
+      lines: [{ text: `merge: ${targetRef} - not something we can merge`, tone: 'error' }],
+      exitCode: 1,
+      action: 'merge',
+    };
+  }
+
+  const headHash = getHeadCommitHash(state);
+  if (headHash === targetHash || isAncestor(state.commits, targetHash, headHash)) {
+    return {
+      state,
+      lines: [{ text: 'Already up to date.', tone: 'muted' }],
+      exitCode: 0,
+      action: 'merge',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  const currentBranch = getCurrentBranch(next);
+
+  // Fast-Forward 判定
+  if (isAncestor(next.commits, headHash, targetHash)) {
+    const targetTree = { ...next.commits[targetHash].tree };
+    const diffs = diffTrees(next.commits[headHash].tree, targetTree);
+    if (next.head.type === 'branch') {
+      next.branches[next.head.branch] = targetHash;
+    } else {
+      next.head = { type: 'detached', hash: targetHash };
+    }
+    next.index = { ...targetTree };
+    next.workingDir = { ...targetTree };
+
+    const lines: TerminalLine[] = [
+      { text: `Updating ${shortHash(headHash)}..${shortHash(targetHash)}`, tone: 'info' },
+      { text: 'Fast-forward', tone: 'success' },
+      ...diffs.map((d) => ({
+        text: ` ${d.filePath} | +${d.additions} -${d.deletions}`,
+        tone: 'muted' as const,
+      })),
+    ];
+
+    return {
+      state: next,
+      lines,
+      exitCode: 0,
+      action: 'merge',
+      meta: { branch: currentBranch ?? 'HEAD', commitHash: targetHash, hadConflict: false },
+    };
+  }
+
+  // 3-way マージ
+  const baseHash = findMergeBase(next.commits, headHash, targetHash);
+  const baseTree = baseHash ? next.commits[baseHash].tree : {};
+  const oursTree = next.commits[headHash].tree;
+  const theirsTree = next.commits[targetHash].tree;
+
+  const allPaths = Array.from(
+    new Set([...Object.keys(baseTree), ...Object.keys(oursTree), ...Object.keys(theirsTree)]),
+  ).sort();
+
+  const mergedTree: Record<string, string> = {};
+  const conflictedFiles: string[] = [];
+  const lines: TerminalLine[] = [];
+
+  for (const path of allPaths) {
+    const baseVal = baseTree[path];
+    const oursVal = oursTree[path];
+    const theirsVal = theirsTree[path];
+
+    if (oursVal === theirsVal) {
+      if (oursVal !== undefined) mergedTree[path] = oursVal;
+      continue;
+    }
+    if (oursVal === baseVal) {
+      if (theirsVal !== undefined) mergedTree[path] = theirsVal;
+      continue;
+    }
+    if (theirsVal === baseVal) {
+      if (oursVal !== undefined) mergedTree[path] = oursVal;
+      continue;
+    }
+
+    // 双方で変更あり
+    lines.push({ text: `Auto-merging ${path}`, tone: 'muted' });
+    const mergeRes = threeWayMergeText(
+      baseVal ?? '',
+      oursVal ?? '',
+      theirsVal ?? '',
+      'HEAD',
+      targetRef,
+    );
+    mergedTree[path] = mergeRes.merged;
+    if (mergeRes.hasConflict) {
+      conflictedFiles.push(path);
+      lines.push({
+        text: `CONFLICT (content): Merge conflict in ${path}`,
+        tone: 'error',
+      });
+    }
+  }
+
+  if (conflictedFiles.length > 0) {
+    next.workingDir = { ...mergedTree };
+    // 競合していないファイルはインデックスへ反映、競合ファイルは未解消として残す
+    const nextIndex = { ...mergedTree };
+    for (const cf of conflictedFiles) {
+      if (oursTree[cf] !== undefined) {
+        nextIndex[cf] = oursTree[cf];
+      }
+    }
+    next.index = nextIndex;
+    next.mergeState = {
+      targetRef,
+      targetCommitHash: targetHash,
+      conflictedFiles,
+    };
+    next.conflictsEncountered += 1;
+
+    lines.push({
+      text: 'Automatic merge failed; fix conflicts and then commit the result.',
+      tone: 'error',
+    });
+    lines.push({
+      text: 'ヒント: Code タブで赤い「競合」ファイルを開き、<<<<<<< / ======= / >>>>>>> を整理して保存後、git add → git commit を実行してください。',
+      tone: 'warning',
+    });
+
+    return {
+      state: next,
+      lines,
+      exitCode: 1,
+      action: 'merge',
+      meta: { branch: currentBranch ?? 'HEAD', hadConflict: true },
+    };
+  }
+
+  // クリーンな3-wayマージコミットを作成
+  const mergeMsg = `Merge ${targetRef} into ${currentBranch ?? 'HEAD'}`;
+  const timestamp = nextTimestamp(next);
+  const parents = [headHash, targetHash];
+  const mergeHash = generateCommitHash(parents, mergeMsg, mergedTree, next.historyCounter);
+
+  next.commits[mergeHash] = {
+    hash: mergeHash,
+    parents,
+    message: mergeMsg,
+    author,
+    timestamp,
+    tree: { ...mergedTree },
+  };
+  if (next.head.type === 'branch') {
+    next.branches[next.head.branch] = mergeHash;
+  } else {
+    next.head = { type: 'detached', hash: mergeHash };
+  }
+  next.index = { ...mergedTree };
+  next.workingDir = { ...mergedTree };
+
+  lines.push({ text: `Merge made by the 'ort' strategy.`, tone: 'success' });
+  lines.push({ text: `[${currentBranch ?? 'HEAD'} ${shortHash(mergeHash)}] ${mergeMsg}`, tone: 'info' });
+
+  return {
+    state: next,
+    lines,
+    exitCode: 0,
+    action: 'merge',
+    meta: { branch: currentBranch ?? 'HEAD', commitHash: mergeHash, hadConflict: false },
+  };
+}
+
+/** git fetch 実装 */
+export function gitFetch(state: GitRepoState, remoteName = 'origin'): CommandExecutionResult {
+  if (remoteName !== 'origin') {
+    return {
+      state,
+      lines: [{ text: `fatal: '${remoteName}' does not appear to be a git repository`, tone: 'error' }],
+      exitCode: 128,
+      action: 'fetch',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  const lines: TerminalLine[] = [];
+  let updated = 0;
+
+  for (const [branch, remoteHash] of Object.entries(next.remote.branches)) {
+    copyReachableCommits(next.remote.commits, next.commits, remoteHash);
+    const prevHash = next.remoteTracking[branch];
+    if (prevHash !== remoteHash) {
+      next.remoteTracking[branch] = remoteHash;
+      updated++;
+      if (!prevHash) {
+        lines.push({
+          text: ` * [new branch]      ${branch} -> origin/${branch}`,
+          tone: 'info',
+        });
+      } else {
+        lines.push({
+          text: `   ${shortHash(prevHash)}..${shortHash(remoteHash)}  ${branch} -> origin/${branch}`,
+          tone: 'info',
+        });
+      }
+    }
+  }
+
+  if (updated === 0) {
+    lines.push({ text: 'From origin (最新の状態です)', tone: 'muted' });
+  } else {
+    lines.unshift({
+      text: `From https://github.com/${next.owner}/${next.repoName}`,
+      tone: 'muted',
+    });
+  }
+
+  return { state: next, lines, exitCode: 0, action: 'fetch' };
+}
+
+/** git pull 実装（fetch + merge） */
+export function gitPull(
+  state: GitRepoState,
+  remoteName = 'origin',
+  branchArg?: string,
+  author = 'you',
+): CommandExecutionResult {
+  const fetchRes = gitFetch(state, remoteName);
+  if (fetchRes.exitCode !== 0) {
+    return { ...fetchRes, action: 'pull' };
+  }
+
+  const currentBranch = getCurrentBranch(fetchRes.state);
+  const targetBranch = branchArg ?? currentBranch ?? fetchRes.state.defaultBranch;
+
+  if (!fetchRes.state.remoteTracking[targetBranch]) {
+    return {
+      state: fetchRes.state,
+      lines: [
+        ...fetchRes.lines,
+        { text: `fatal: couldn't find remote ref ${targetBranch}`, tone: 'error' },
+      ],
+      exitCode: 128,
+      action: 'pull',
+    };
+  }
+
+  const mergeRes = gitMerge(fetchRes.state, `origin/${targetBranch}`, author);
+  return {
+    state: mergeRes.state,
+    lines: [...fetchRes.lines, ...mergeRes.lines],
+    exitCode: mergeRes.exitCode,
+    action: 'pull',
+    meta: mergeRes.meta,
+  };
+}
+
+/** git push 実装 */
+export function gitPush(
+  state: GitRepoState,
+  remoteName = 'origin',
+  branchArg?: string,
+  setUpstream = false,
+): CommandExecutionResult {
+  if (remoteName !== 'origin') {
+    return {
+      state,
+      lines: [{ text: `fatal: '${remoteName}' does not appear to be a git repository`, tone: 'error' }],
+      exitCode: 128,
+      action: 'push',
+    };
+  }
+
+  const branch = branchArg ?? getCurrentBranch(state);
+  if (!branch) {
+    return {
+      state,
+      lines: [{ text: 'fatal: You are not currently on a branch.', tone: 'error' }],
+      exitCode: 128,
+      action: 'push',
+    };
+  }
+
+  const localHash = state.branches[branch];
+  if (!localHash) {
+    return {
+      state,
+      lines: [{ text: `error: src refspec ${branch} does not match any`, tone: 'error' }],
+      exitCode: 1,
+      action: 'push',
+    };
+  }
+
+  const remoteHash = state.remote.branches[branch];
+  if (remoteHash === localHash) {
+    return {
+      state,
+      lines: [{ text: 'Everything up-to-date', tone: 'muted' }],
+      exitCode: 0,
+      action: 'push',
+      meta: { branch, commitHash: localHash },
+    };
+  }
+
+  // リモート側に自分のローカルに無いコミットがある場合は non-fast-forward reject
+  if (remoteHash) {
+    const mergedCommits = { ...state.remote.commits, ...state.commits };
+    if (!isAncestor(mergedCommits, remoteHash, localHash)) {
+      return {
+        state,
+        lines: [
+          { text: `To https://github.com/${state.owner}/${state.repoName}.git`, tone: 'muted' },
+          { text: ` ! [rejected]        ${branch} -> ${branch} (fetch first)`, tone: 'error' },
+          { text: 'error: failed to push some refs to origin', tone: 'error' },
+          {
+            text: `hint: リモートに新しい変更があります。先に "git pull origin ${branch}" を実行してください。`,
+            tone: 'warning',
+          },
+        ],
+        exitCode: 1,
+        action: 'push',
+      };
+    }
+  }
+
+  const next = cloneRepoState(state);
+  copyReachableCommits(next.commits, next.remote.commits, localHash);
+  next.remote.branches[branch] = localHash;
+  next.remoteTracking[branch] = localHash;
+
+  // 該当ブランチのOpenなPRがあれば「追加コミットPush」イベントをタイムラインに追記
+  const openPr = next.remote.pullRequests.find(
+    (pr) => pr.status === 'open' && pr.headBranch === branch,
+  );
+  if (openPr) {
+    const headCommit = next.commits[localHash];
+    openPr.events.push({
+      id: `evt-${next.historyCounter}-${openPr.events.length + 1}`,
+      type: 'commit_pushed',
+      author: headCommit.author,
+      authorRole: '開発者',
+      body: `新しいコミットを Push しました: ${headCommit.message}`,
+      timestamp: nextTimestamp(next),
+      commitHash: localHash,
+    });
+  }
+
+  const lines: TerminalLine[] = [
+    { text: `To https://github.com/${next.owner}/${next.repoName}.git`, tone: 'muted' },
+    remoteHash
+      ? {
+          text: `   ${shortHash(remoteHash)}..${shortHash(localHash)}  ${branch} -> ${branch}`,
+          tone: 'success',
+        }
+      : { text: ` * [new branch]      ${branch} -> ${branch}`, tone: 'success' },
+  ];
+
+  if (setUpstream) {
+    lines.push({
+      text: `branch '${branch}' set up to track 'origin/${branch}'.`,
+      tone: 'info',
+    });
+  }
+
+  return {
+    state: next,
+    lines,
+    exitCode: 0,
+    action: 'push',
+    meta: { branch, commitHash: localHash },
+  };
+}
+
+/** git diff / git diff --staged 実装 */
+export function gitDiff(state: GitRepoState, staged: boolean): CommandExecutionResult {
+  const diffs = staged
+    ? diffTrees(getHeadTree(state), state.index)
+    : diffTrees(state.index, state.workingDir);
+
+  if (diffs.length === 0) {
+    return {
+      state,
+      lines: [
+        {
+          text: staged ? '(ステージ済みの差分はありません)' : '(未ステージの差分はありません)',
+          tone: 'muted',
+        },
+      ],
+      exitCode: 0,
+      action: 'diff',
+    };
+  }
+
+  const lines: TerminalLine[] = [];
+  for (const fileDiff of diffs) {
+    lines.push({
+      text: `diff --git a/${fileDiff.filePath} b/${fileDiff.filePath}`,
+      tone: 'info',
+    });
+    lines.push({ text: `--- a/${fileDiff.filePath}`, tone: 'muted' });
+    lines.push({ text: `+++ b/${fileDiff.filePath}`, tone: 'muted' });
+    for (const hunk of fileDiff.hunks) {
+      lines.push({ text: hunk.header, tone: 'diff-hunk' });
+      for (const l of hunk.lines) {
+        if (l.type === 'add') {
+          lines.push({ text: `+${l.content}`, tone: 'diff-add' });
+        } else if (l.type === 'del') {
+          lines.push({ text: `-${l.content}`, tone: 'diff-del' });
+        } else {
+          lines.push({ text: ` ${l.content}`, tone: 'default' });
+        }
+      }
+    }
+  }
+
+  return { state, lines, exitCode: 0, action: 'diff' };
+}
+
+/** コミットハッシュに付いているrefラベル（HEAD -> main, origin/main等）を収集 */
+export function getRefsByCommit(state: GitRepoState): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const pushRef = (hash: string, label: string) => {
+    const arr = map.get(hash) ?? [];
+    arr.push(label);
+    map.set(hash, arr);
+  };
+
+  const currentBranch = getCurrentBranch(state);
+  const headHash = getHeadCommitHash(state);
+  if (currentBranch) {
+    pushRef(headHash, `HEAD -> ${currentBranch}`);
+  } else {
+    pushRef(headHash, 'HEAD');
+  }
+
+  for (const [b, h] of Object.entries(state.branches).sort()) {
+    if (b === currentBranch) continue;
+    pushRef(h, b);
+  }
+  for (const [b, h] of Object.entries(state.remoteTracking).sort()) {
+    pushRef(h, `origin/${b}`);
+  }
+  return map;
+}
+
+/** git log 実装 */
+export function gitLog(
+  state: GitRepoState,
+  options: { oneline?: boolean; all?: boolean; graph?: boolean; limit?: number } = {},
+): CommandExecutionResult {
+  const startHashes = options.all
+    ? [
+        getHeadCommitHash(state),
+        ...Object.values(state.branches),
+        ...Object.values(state.remoteTracking),
+      ]
+    : [getHeadCommitHash(state)];
+
+  const allCommits = collectCommitsSorted(state.commits, startHashes);
+  const commits = options.limit ? allCommits.slice(0, options.limit) : allCommits;
+  const refsMap = getRefsByCommit(state);
+  const lines: TerminalLine[] = [];
+
+  for (const commit of commits) {
+    const refs = refsMap.get(commit.hash) ?? [];
+    const refText = refs.length > 0 ? ` (${refs.join(', ')})` : '';
+    const prefix = options.graph ? (commit.parents.length > 1 ? '*─┐ ' : '*   ') : '';
+
+    if (options.oneline) {
+      lines.push({
+        text: `${prefix}${shortHash(commit.hash)}${refText} ${commit.message}`,
+        tone: refs.length > 0 ? 'info' : 'default',
+      });
+    } else {
+      lines.push({
+        text: `${prefix}commit ${commit.hash}${refText}`,
+        tone: 'warning',
+      });
+      if (commit.parents.length > 1) {
+        lines.push({
+          text: `Merge: ${commit.parents.map((p) => shortHash(p)).join(' ')}`,
+          tone: 'muted',
+        });
+      }
+      lines.push({ text: `Author: ${commit.author}`, tone: 'muted' });
+      lines.push({ text: '' });
+      lines.push({ text: `    ${commit.message}`, tone: 'default' });
+      lines.push({ text: '' });
+    }
+  }
+
+  return { state, lines, exitCode: 0, action: 'log' };
+}
+
+/* ============================================================================
+ * Pull Request / リモート操作（GitHub Web UI と Bot イベント用）
+ * ============================================================================ */
+
+/** PRの作成（origin上の headBranch -> baseBranch） */
+export function createPullRequest(
+  state: GitRepoState,
+  params: {
+    title: string;
+    description: string;
+    baseBranch: string;
+    headBranch: string;
+    author: string;
+  },
+): { ok: true; state: GitRepoState; pr: PullRequest } | { ok: false; error: string } {
+  const { title, description, baseBranch, headBranch, author } = params;
+  if (!title.trim()) {
+    return { ok: false, error: 'PRのタイトルを入力してください。' };
+  }
+  if (baseBranch === headBranch) {
+    return { ok: false, error: 'ベースブランチとマージ元ブランチには異なるブランチを選んでください。' };
+  }
+
+  const baseHash = state.remote.branches[baseBranch];
+  const headHash = state.remote.branches[headBranch];
+  if (!baseHash) {
+    return { ok: false, error: `リモートにベースブランチ '${baseBranch}' が存在しません。` };
+  }
+  if (!headHash) {
+    return {
+      ok: false,
+      error: `リモートにブランチ '${headBranch}' が見つかりません。先に "git push -u origin ${headBranch}" を実行してください。`,
+    };
+  }
+  if (baseHash === headHash || isAncestor(state.remote.commits, headHash, baseHash)) {
+    return {
+      ok: false,
+      error: `'${baseBranch}' と '${headBranch}' の間に新しいコミット差分がありません。`,
+    };
+  }
+
+  const existing = state.remote.pullRequests.find(
+    (p) => p.status === 'open' && p.baseBranch === baseBranch && p.headBranch === headBranch,
+  );
+  if (existing) {
+    return { ok: false, error: `このブランチ間のオープンなPR（#${existing.number}）が既に存在します。` };
+  }
+
+  const next = cloneRepoState(state);
+  const number = next.remote.nextPrNumber;
+  next.remote.nextPrNumber += 1;
+
+  const pr: PullRequest = {
+    number,
+    title: title.trim(),
+    description: description.trim() || '変更内容の確認をお願いします。',
+    baseBranch,
+    headBranch,
+    author,
+    status: 'open',
+    reviewState: 'pending',
+    everRequestedChanges: false,
+    createdAt: nextTimestamp(next),
+    events: [],
+  };
+
+  next.remote.pullRequests.push(pr);
+  return { ok: true, state: next, pr };
+}
+
+/** PRにレビューやコメントを追加する */
+export function addPullRequestReview(
+  state: GitRepoState,
+  prNumber: number,
+  params: {
+    author: string;
+    authorRole?: string;
+    reviewState?: PullRequestReviewState;
+    body: string;
+  },
+): { ok: true; state: GitRepoState; pr: PullRequest } | { ok: false; error: string } {
+  const next = cloneRepoState(state);
+  const pr = next.remote.pullRequests.find((p) => p.number === prNumber);
+  if (!pr) {
+    return { ok: false, error: `PR #${prNumber} が見つかりません。` };
+  }
+
+  let eventType: 'comment' | 'review_changes_requested' | 'review_approved' = 'comment';
+  if (params.reviewState === 'changes_requested') {
+    eventType = 'review_changes_requested';
+    pr.reviewState = 'changes_requested';
+    pr.everRequestedChanges = true;
+  } else if (params.reviewState === 'approved') {
+    eventType = 'review_approved';
+    pr.reviewState = 'approved';
+  }
+
+  pr.events.push({
+    id: `evt-${next.historyCounter}-${pr.events.length + 1}`,
+    type: eventType,
+    author: params.author,
+    authorRole: params.authorRole,
+    body: params.body,
+    timestamp: nextTimestamp(next),
+  });
+
+  return { ok: true, state: next, pr };
+}
+
+/** PRがコンフリクトなくマージ可能か事前チェックする */
+export function checkPullRequestMergeable(
+  state: GitRepoState,
+  prNumber: number,
+): { mergeable: boolean; conflictedFiles: string[] } {
+  const pr = state.remote.pullRequests.find((p) => p.number === prNumber);
+  if (!pr || pr.status !== 'open') {
+    return { mergeable: false, conflictedFiles: [] };
+  }
+  const baseHash = state.remote.branches[pr.baseBranch];
+  const headHash = state.remote.branches[pr.headBranch];
+  if (!baseHash || !headHash) {
+    return { mergeable: false, conflictedFiles: [] };
+  }
+  if (isAncestor(state.remote.commits, baseHash, headHash)) {
+    return { mergeable: true, conflictedFiles: [] };
+  }
+
+  const mergeBaseHash = findMergeBase(state.remote.commits, baseHash, headHash);
+  const baseTree = mergeBaseHash ? state.remote.commits[mergeBaseHash].tree : {};
+  const oursTree = state.remote.commits[baseHash].tree;
+  const theirsTree = state.remote.commits[headHash].tree;
+
+  const allPaths = Array.from(
+    new Set([...Object.keys(baseTree), ...Object.keys(oursTree), ...Object.keys(theirsTree)]),
+  );
+  const conflictedFiles: string[] = [];
+
+  for (const path of allPaths) {
+    const b = baseTree[path];
+    const o = oursTree[path];
+    const t = theirsTree[path];
+    if (o === t || o === b || t === b) continue;
+    const res = threeWayMergeText(b ?? '', o ?? '', t ?? '', pr.baseBranch, pr.headBranch);
+    if (res.hasConflict) {
+      conflictedFiles.push(path);
+    }
+  }
+
+  return { mergeable: conflictedFiles.length === 0, conflictedFiles };
+}
+
+/** PRをリモート上でマージし、2親のマージコミットを origin/<baseBranch> に記録する */
+export function mergePullRequest(
+  state: GitRepoState,
+  prNumber: number,
+  mergedBy: string,
+  mergedByRole = '管理者',
+): { ok: true; state: GitRepoState; pr: PullRequest } | { ok: false; error: string } {
+  const prCheck = checkPullRequestMergeable(state, prNumber);
+  const existingPr = state.remote.pullRequests.find((p) => p.number === prNumber);
+  if (!existingPr) {
+    return { ok: false, error: `PR #${prNumber} が見つかりません。` };
+  }
+  if (existingPr.status !== 'open') {
+    return { ok: false, error: `PR #${prNumber} はすでにクローズまたはマージ済みです。` };
+  }
+  if (!prCheck.mergeable) {
+    return {
+      ok: false,
+      error: `コンフリクトが発生しているためマージできません（対象: ${prCheck.conflictedFiles.join(', ')}）。ローカルで "git pull origin ${existingPr.baseBranch}" を実行して解消・再Pushしてください。`,
+    };
+  }
+
+  const next = cloneRepoState(state);
+  const pr = next.remote.pullRequests.find((p) => p.number === prNumber)!;
+  const baseHash = next.remote.branches[pr.baseBranch];
+  const headHash = next.remote.branches[pr.headBranch];
+
+  const mergeBaseHash = findMergeBase(next.remote.commits, baseHash, headHash);
+  const baseTree = mergeBaseHash ? next.remote.commits[mergeBaseHash].tree : {};
+  const oursTree = next.remote.commits[baseHash].tree;
+  const theirsTree = next.remote.commits[headHash].tree;
+
+  const allPaths = Array.from(
+    new Set([...Object.keys(baseTree), ...Object.keys(oursTree), ...Object.keys(theirsTree)]),
+  );
+  const mergedTree: Record<string, string> = {};
+  for (const path of allPaths) {
+    const b = baseTree[path];
+    const o = oursTree[path];
+    const t = theirsTree[path];
+    if (o === t || t === b) {
+      if (o !== undefined) mergedTree[path] = o;
+    } else if (o === b) {
+      if (t !== undefined) mergedTree[path] = t;
+    } else {
+      const res = threeWayMergeText(b ?? '', o ?? '', t ?? '', pr.baseBranch, pr.headBranch);
+      mergedTree[path] = res.merged;
+    }
+  }
+
+  const mergeMsg = `Merge pull request #${pr.number} from ${pr.headBranch}`;
+  const timestamp = nextTimestamp(next);
+  const parents = [baseHash, headHash];
+  const mergeHash = generateCommitHash(parents, mergeMsg, mergedTree, next.historyCounter);
+
+  const mergeCommit: GitCommit = {
+    hash: mergeHash,
+    parents,
+    message: mergeMsg,
+    author: mergedBy,
+    timestamp,
+    tree: { ...mergedTree },
+  };
+
+  next.remote.commits[mergeHash] = mergeCommit;
+  next.remote.branches[pr.baseBranch] = mergeHash;
+
+  // ローカルのオブジェクトストア＆リモート追跡参照も最新に同期してCommitsグラフへ即時反映する
+  copyReachableCommits(next.remote.commits, next.commits, mergeHash);
+  next.remoteTracking[pr.baseBranch] = mergeHash;
+
+  pr.status = 'merged';
+  pr.reviewState = 'approved';
+  pr.mergeCommitHash = mergeHash;
+  pr.events.push({
+    id: `evt-${next.historyCounter}-${pr.events.length + 1}`,
+    type: 'merged',
+    author: mergedBy,
+    authorRole: mergedByRole,
+    body: `Pull Request #${pr.number} を ${pr.baseBranch} へマージしました（${shortHash(mergeHash)}）`,
+    timestamp,
+    commitHash: mergeHash,
+  });
+
+  return { ok: true, state: next, pr };
+}
+
+/** PRのUnified Diff（Files changed タブ用）をリモートDAGから直接計算する */
+export function getPullRequestDiff(state: GitRepoState, prNumber: number): FileDiff[] {
+  const pr = state.remote.pullRequests.find((p) => p.number === prNumber);
+  if (!pr) return [];
+
+  if (pr.status === 'merged' && pr.mergeCommitHash) {
+    const mergeCommit = state.remote.commits[pr.mergeCommitHash];
+    if (mergeCommit && mergeCommit.parents.length >= 1) {
+      const baseTree = state.remote.commits[mergeCommit.parents[0]]?.tree ?? {};
+      return diffTrees(baseTree, mergeCommit.tree);
+    }
+  }
+
+  const baseHash = state.remote.branches[pr.baseBranch];
+  const headHash = state.remote.branches[pr.headBranch];
+  if (!baseHash || !headHash) return [];
+
+  const mergeBaseHash = findMergeBase(state.remote.commits, baseHash, headHash);
+  const compareBaseTree = mergeBaseHash
+    ? state.remote.commits[mergeBaseHash]?.tree ?? {}
+    : state.remote.commits[baseHash]?.tree ?? {};
+  const headTree = state.remote.commits[headHash]?.tree ?? {};
+
+  return diffTrees(compareBaseTree, headTree);
+}
+
+/** PRに含まれるコミット一覧を取得する */
+export function getPullRequestCommits(state: GitRepoState, prNumber: number): GitCommit[] {
+  const pr = state.remote.pullRequests.find((p) => p.number === prNumber);
+  if (!pr) return [];
+
+  const headHash =
+    pr.status === 'merged' && pr.mergeCommitHash
+      ? state.remote.commits[pr.mergeCommitHash]?.parents[1]
+      : state.remote.branches[pr.headBranch];
+  const baseHash =
+    pr.status === 'merged' && pr.mergeCommitHash
+      ? state.remote.commits[pr.mergeCommitHash]?.parents[0]
+      : state.remote.branches[pr.baseBranch];
+
+  if (!headHash || !baseHash) return [];
+
+  const allFromHead = collectCommitsSorted(state.remote.commits, [headHash]);
+  return allFromHead.filter((c) => !isAncestor(state.remote.commits, c.hash, baseHash));
+}
+
+/**
+ * 任意コミットとその第1親とのファイル差分を取得する（Commitsタブ詳細展開用）。
+ */
+export function getCommitDiff(state: GitRepoState, commitHash: string): FileDiff[] {
+  const commit = state.commits[commitHash] ?? state.remote.commits[commitHash];
+  if (!commit) return [];
+  const parentHash = commit.parents[0];
+  const parentTree = parentHash
+    ? (state.commits[parentHash] ?? state.remote.commits[parentHash])?.tree ?? {}
+    : {};
+  return diffTrees(parentTree, commit.tree);
+}
+
+/**
+ * Bot（別開発者やチームメンバー）がリモートブランチへ直接コミット＆Pushするヘルパー。
+ * Stage 4の修正コミットPush・Stage 5の他メンバー先行更新を本物のGit DAG操作として再現する。
+ */
+export function commitDirectlyToRemote(
+  state: GitRepoState,
+  params: {
+    branch: string;
+    patchFiles: Record<string, string>;
+    message: string;
+    author: string;
+    authorRole?: string;
+    /** 既存ブランチの代わりにベースブランチから新規作成する場合 */
+    fromBranch?: string;
+    /** 該当ブランチにOpenなPRがあればタイムラインへ追加するコメント */
+    prFollowUpComment?: string;
+  },
+): { state: GitRepoState; commitHash: string } {
+  const next = cloneRepoState(state);
+  const parentHash =
+    next.remote.branches[params.branch] ??
+    (params.fromBranch ? next.remote.branches[params.fromBranch] : undefined) ??
+    next.remote.branches[next.defaultBranch];
+
+  const parentTree = parentHash ? next.remote.commits[parentHash]?.tree ?? {} : {};
+  const nextTree = { ...parentTree, ...params.patchFiles };
+  const timestamp = nextTimestamp(next);
+  const parents = parentHash ? [parentHash] : [];
+  const newHash = generateCommitHash(parents, params.message, nextTree, next.historyCounter);
+
+  next.remote.commits[newHash] = {
+    hash: newHash,
+    parents,
+    message: params.message,
+    author: params.author,
+    timestamp,
+    tree: nextTree,
+  };
+  next.remote.branches[params.branch] = newHash;
+
+  const openPr = next.remote.pullRequests.find(
+    (p) => p.status === 'open' && p.headBranch === params.branch,
+  );
+  if (openPr) {
+    openPr.events.push({
+      id: `evt-${next.historyCounter}-${openPr.events.length + 1}`,
+      type: 'commit_pushed',
+      author: params.author,
+      authorRole: params.authorRole ?? '開発者Bot',
+      body: `修正コミットを Push しました: ${params.message}`,
+      timestamp,
+      commitHash: newHash,
+    });
+    if (params.prFollowUpComment) {
+      openPr.events.push({
+        id: `evt-${next.historyCounter}-${openPr.events.length + 2}`,
+        type: 'comment',
+        author: params.author,
+        authorRole: params.authorRole ?? '開発者Bot',
+        body: params.prFollowUpComment,
+        timestamp: nextTimestamp(next),
+      });
+    }
+    if (openPr.reviewState === 'changes_requested') {
+      openPr.reviewState = 'pending';
+    }
+  }
+
+  return { state: next, commitHash: newHash };
+}
+
+/** 2つのテキスト間の単一ファイルDiffを計算する再エクスポート */
+export { computeFileDiff };

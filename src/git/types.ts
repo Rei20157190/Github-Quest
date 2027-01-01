@@ -1,0 +1,202 @@
+/**
+ * インメモリGitエンジンの型定義。
+ * 本物のGitのDAG構造（コミット・親ポインタ・ツリー・インデックス・ワーキングツリー・リモート・PR）を表現する。
+ */
+
+/** コミットオブジェクト（DAGノード） */
+export interface GitCommit {
+  /** コミットハッシュ（40文字相当の16進文字列） */
+  hash: string;
+  /** 親コミットハッシュ配列（初期コミットは空、通常コミットは1件、マージコミットは2件） */
+  parents: string[];
+  /** コミットメッセージ */
+  message: string;
+  /** 作成者名 */
+  author: string;
+  /** 作成日時（エポックミリ秒） */
+  timestamp: number;
+  /** そのコミット時点のファイルスナップショット（パス -> 内容） */
+  tree: Record<string, string>;
+}
+
+/** HEADの参照先（通常ブランチまたはデタッチドHEAD） */
+export type GitHead =
+  | { type: 'branch'; branch: string }
+  | { type: 'detached'; hash: string };
+
+/** 進行中のマージ状態（コンフリクト解消待ち） */
+export interface GitMergeState {
+  /** マージ対象の表示ラベル（例: origin/main, feature/login） */
+  targetRef: string;
+  /** マージ対象コミットハッシュ */
+  targetCommitHash: string;
+  /** 未解消のコンフリクトファイル一覧 */
+  conflictedFiles: string[];
+}
+
+/** Pull Request の状態 */
+export type PullRequestStatus = 'open' | 'merged' | 'closed';
+
+/** Pull Request のレビュー状態 */
+export type PullRequestReviewState = 'pending' | 'changes_requested' | 'approved';
+
+/** PRタイムライン上のイベント種別 */
+export type PRTimelineEventType =
+  | 'comment'
+  | 'review_changes_requested'
+  | 'review_approved'
+  | 'commit_pushed'
+  | 'merged';
+
+/** PRタイムラインイベント */
+export interface PRTimelineEvent {
+  id: string;
+  type: PRTimelineEventType;
+  author: string;
+  authorRole?: string;
+  body: string;
+  timestamp: number;
+  commitHash?: string;
+}
+
+/** Pull Request オブジェクト */
+export interface PullRequest {
+  number: number;
+  title: string;
+  description: string;
+  baseBranch: string;
+  headBranch: string;
+  author: string;
+  status: PullRequestStatus;
+  reviewState: PullRequestReviewState;
+  /** 一度でも変更要求（Request changes）を受けたかどうか */
+  everRequestedChanges: boolean;
+  /** マージ時に生成されたマージコミットのハッシュ */
+  mergeCommitHash?: string;
+  createdAt: number;
+  events: PRTimelineEvent[];
+}
+
+/** リモートリポジトリ（origin）の状態 */
+export interface GitRemoteState {
+  /** リモートブランチ（refs/heads/* -> コミットハッシュ） */
+  branches: Record<string, string>;
+  /** リモート側のコミットオブジェクトストア */
+  commits: Record<string, GitCommit>;
+  /** リモート上のPull Request一覧 */
+  pullRequests: PullRequest[];
+  /** 次に採番するPR番号 */
+  nextPrNumber: number;
+}
+
+/** ローカル＋リモートを含めたリポジトリ全体状態（JSONシリアライズ可能） */
+export interface GitRepoState {
+  owner: string;
+  repoName: string;
+  defaultBranch: string;
+  head: GitHead;
+  /** ローカルブランチ（refs/heads/* -> コミットハッシュ） */
+  branches: Record<string, string>;
+  /** リモート追跡ブランチ（refs/remotes/origin/* -> コミットハッシュ） */
+  remoteTracking: Record<string, string>;
+  /** ローカルのコミットオブジェクトストア */
+  commits: Record<string, GitCommit>;
+  /** ステージングエリア（インデックス）のスナップショット */
+  index: Record<string, string>;
+  /** ワーキングツリーのファイル群 */
+  workingDir: Record<string, string>;
+  /** コンフリクト発生中などのマージ状態 */
+  mergeState: GitMergeState | null;
+  /** リモートリポジトリ（origin） */
+  remote: GitRemoteState;
+  /** 決定論的ハッシュ生成・時刻採番用の連番カウンタ */
+  historyCounter: number;
+  /** コンフリクトを経験した回数（ステージ判定用） */
+  conflictsEncountered: number;
+}
+
+/** ファイルの変更ステータス種別 */
+export type FileChangeKind = 'added' | 'modified' | 'deleted';
+
+/** ステータス一覧に表示する変更項目 */
+export interface FileStatusItem {
+  path: string;
+  kind: FileChangeKind;
+}
+
+/** ワーキングツリー全体の状態サマリ */
+export interface WorkingTreeStatus {
+  branch: string | null;
+  headHash: string;
+  ahead: number;
+  behind: number;
+  hasUpstream: boolean;
+  staged: FileStatusItem[];
+  unstaged: FileStatusItem[];
+  untracked: string[];
+  conflicted: string[];
+  isClean: boolean;
+}
+
+/** Diffの1行 */
+export interface DiffLine {
+  type: 'context' | 'add' | 'del';
+  oldLine: number | null;
+  newLine: number | null;
+  content: string;
+}
+
+/** Unified Diff のハンク（@@ -a,b +c,d @@） */
+export interface DiffHunk {
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+  header: string;
+  lines: DiffLine[];
+}
+
+/** ファイル単位のDiff結果 */
+export interface FileDiff {
+  filePath: string;
+  status: FileChangeKind;
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+}
+
+/** 疑似ターミナルに出力する1行 */
+export interface TerminalLine {
+  text: string;
+  tone?: 'default' | 'muted' | 'success' | 'error' | 'warning' | 'info' | 'diff-add' | 'diff-del' | 'diff-hunk' | 'command';
+}
+
+/** コマンド実行結果 */
+export interface CommandExecutionResult {
+  state: GitRepoState;
+  lines: TerminalLine[];
+  exitCode: number;
+  clearTerminal?: boolean;
+  /** 実行した主要Gitアクション（Botイベント発火のトリガー判定用） */
+  action?:
+    | 'add'
+    | 'commit'
+    | 'switch'
+    | 'branch'
+    | 'merge'
+    | 'fetch'
+    | 'pull'
+    | 'push'
+    | 'status'
+    | 'diff'
+    | 'log'
+    | 'restore'
+    | 'reset'
+    | 'other';
+  /** 追加メタ情報（Push先ブランチ名など） */
+  meta?: {
+    branch?: string;
+    commitHash?: string;
+    hadConflict?: boolean;
+  };
+}
