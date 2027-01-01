@@ -1,5 +1,15 @@
-import { useState } from 'react';
-import { BookOpen, Code2, GitBranch, GitPullRequest, ShieldCheck, Tag, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  BookOpen,
+  Code2,
+  GitBranch,
+  GitPullRequest,
+  History,
+  Search,
+  ShieldCheck,
+  Tag,
+  X,
+} from 'lucide-react';
 
 interface GuideCommand {
   command: string;
@@ -17,35 +27,35 @@ interface GuideCategory {
 const GUIDE_CATEGORIES: GuideCategory[] = [
   {
     id: 'basics',
-    label: '基本・履歴',
+    label: '基本・ファイル',
     entries: [
       {
         command: 'git status',
-        summary: '現在のブランチ・変更ファイル・ステージ状況・コンフリクトを一目で確認します。',
+        summary: '現在のブランチ・変更ファイル・ステージ状況・無視ファイル・コンフリクトを確認します。',
         example: 'git status',
         tip: '迷ったらまず git status！すべての操作の起点です。',
       },
       {
-        command: 'git diff [--staged]',
-        summary: '未ステージの変更差分（--staged を付けるとステージ済みの差分）を確認します。',
-        example: 'git diff',
-        tip: 'コミット前に意図しないデバッグ行が混ざっていないか確認する癖をつけましょう。',
-      },
-      {
         command: 'git add <ファイル | .>',
-        summary: '変更をステージングエリアへ載せます。特定のファイルだけ選んで追加もできます。',
+        summary: '変更をステージングエリアへ載せます。.gitignore 対象は自動で除外されます。',
         example: 'git add README.md',
       },
       {
-        command: 'git commit -m "メッセージ"',
-        summary: 'ステージ済みの変更を新しいコミットとしてリポジトリ履歴に記録します。',
+        command: 'git commit -m "メッセージ" / -am "メッセージ"',
+        summary: 'ステージ済みの変更を記録します。-am を付けると追跡済みファイルの add + commit を一括実行します。',
         example: 'git commit -m "feat: ログイン機能を追加"',
         tip: '「1コミット＝1目的」に分けるとレビューや巻き戻しが楽になります。',
       },
       {
-        command: 'git log [--oneline] [--graph] [--all]',
-        summary: 'コミット履歴を一覧表示します。--graph --all で全ブランチの分岐が見えます。',
-        example: 'git log --oneline --graph --all',
+        command: 'git mv <元> <先> / git rm [--cached] <ファイル>',
+        summary: 'ファイルの移動・リネーム（mv）や削除（rm）をステージング付きで行います。--cached なら作業ファイルは残して追跡だけ外せます。',
+        example: 'git rm --cached debug.log',
+      },
+      {
+        command: '.gitignore',
+        summary: 'ログファイル（*.log）や秘密環境変数（.env）などをGitの追跡対象から自動除外するルールファイルです。',
+        example: '*.log / .env / dist/',
+        tip: 'すでに追跡済みのファイルは git rm --cached で一度追跡を外してから .gitignore を効かせます。',
       },
     ],
   },
@@ -54,58 +64,94 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
     label: 'ブランチ・統合',
     entries: [
       {
-        command: 'git switch -c <ブランチ名>',
-        summary: '現在のコミットから新しいブランチを作成し、そのまま切り替えます。',
+        command: 'git switch -c <ブランチ名> / git switch <ブランチ名>',
+        summary: '新しいブランチの作成＆切り替え（-c）や既存ブランチへの移動を行います。',
         example: 'git switch -c feature/greeting',
-        tip: 'main を直接編集せず、機能追加や修正ごとにブランチを切るのが実務の基本です。',
       },
       {
-        command: 'git switch <ブランチ名>',
-        summary: '既存のブランチへ切り替えます（git checkout と同等）。',
-        example: 'git switch main',
-      },
-      {
-        command: 'git merge <ブランチ名>',
-        summary: '指定ブランチの変更を現在のブランチへ統合します（Fast-Forward / 3-way）。',
+        command: 'git merge <ブランチ名> / git merge --abort',
+        summary: '指定ブランチを現在ブランチへ統合します。コンフリクト中に --abort するとマージ開始前へ安全に戻せます。',
         example: 'git merge feature/greeting',
+      },
+      {
+        command: 'git rebase <ベースブランチ>',
+        summary: '自分のブランチのコミット群を最新ベースの先端へ直線状に付け替えます（履歴を綺麗に保つ上級技）。',
+        example: 'git rebase main',
+        tip: 'すでに共有・公開した main ブランチには使わず、自分の作業ブランチ整理に使います。',
+      },
+      {
+        command: 'git cherry-pick <コミットハッシュ>',
+        summary: '別ブランチの特定の1コミットだけを現在のブランチへピンポイントで取り込みます。',
+        example: 'git cherry-pick a1b2c3d',
       },
       {
         command: 'git branch [-a | -d <ブランチ名>]',
         summary: 'ブランチ一覧を表示します。-d でマージ済みの不要ブランチを綺麗に削除できます。',
         example: 'git branch -d hotfix/tax-rate',
       },
-      {
-        command: 'git cherry-pick <コミットハッシュ>',
-        summary: '別ブランチの特定の1コミットだけを現在のブランチへ取り込みます。',
-        example: 'git cherry-pick a1b2c3d',
-      },
     ],
   },
   {
     id: 'undo',
-    label: '取消・退避（Stash）',
+    label: '取消・修復・救出',
     entries: [
       {
-        command: 'git restore <ファイル名>',
-        summary: 'ワーキングツリーの未ステージ変更を取り消し、直前の状態へ戻します。',
-        example: 'git restore debug.js',
-        tip: '不要な実験コードやデバッグ出力を安全に元へ戻したい時に活躍します。',
+        command: 'git commit --amend -m "新しいメッセージ"',
+        summary: '直前のコミットのメッセージ誤字やステージ忘れを修正して作り直します。',
+        example: 'git commit --amend -m "feat: タイトル修正"',
       },
       {
-        command: 'git restore --staged <ファイル名>',
-        summary: '間違えて git add したファイルのステージングだけを解除します（編集内容は保持）。',
+        command: 'git restore <ファイル> / git restore --staged <ファイル>',
+        summary: '未ステージの変更を破棄（restore）、または git add 済みのステージングだけを取り消し（--staged）ます。',
         example: 'git restore --staged secret.txt',
       },
       {
-        command: 'git stash',
-        summary: 'コミット前の作業途中ファイルを一時退避して、ワーキングツリーをクリーンにします。',
-        example: 'git stash',
-        tip: '別のPR修正や緊急バグ対応へ急に切り替える必要がある時の救世主です。',
+        command: 'git reset --soft / --mixed / --hard <参照>',
+        summary: 'HEADを指定コミット（例: HEAD~1）へ戻します。--soft は変更をステージに残し、--hard は作業ファイルごと巻き戻します。',
+        example: 'git reset --soft HEAD~1',
+        tip: '誤って --hard しても git reflog に元のハッシュが残っていれば救出可能です！',
       },
       {
-        command: 'git stash list / git stash pop',
-        summary: '退避一覧を確認（list）し、作業が終わったら元の変更を取り出して復元（pop）します。',
+        command: 'git revert <コミット>',
+        summary: '過去のコミットを打ち消す「新しいコミット」を作ります。Push済みブランチでも安全に取り消せます。',
+        example: 'git revert HEAD',
+      },
+      {
+        command: 'git reflog',
+        summary: 'HEADが過去に移動した全履歴（HEAD@{0}, HEAD@{1}...）を表示します。reset で消したコミットの救出に使います。',
+        example: 'git reflog',
+      },
+      {
+        command: 'git stash / git stash list / git stash pop',
+        summary: 'コミット前の作業途中ファイルを一時退避（stash）し、別作業後に復元（pop）します。',
         example: 'git stash pop',
+      },
+    ],
+  },
+  {
+    id: 'inspect',
+    label: '調査・差分',
+    entries: [
+      {
+        command: 'git diff [--staged | refA refB]',
+        summary: '未ステージ差分・ステージ済み差分・任意の2コミット間の差分を確認します。',
+        example: 'git diff main feature/auth',
+      },
+      {
+        command: 'git log [--oneline] [--graph] [--all] [--stat]',
+        summary: 'コミット履歴を表示します。--stat を付けると各コミットの変更ファイル一覧も確認できます。',
+        example: 'git log --oneline --graph --all',
+      },
+      {
+        command: 'git show <コミット | タグ>',
+        summary: '指定コミットのメッセージ・作成者・変更差分（Unified Diff）を詳細表示します。',
+        example: 'git show HEAD',
+      },
+      {
+        command: 'git blame <ファイル名>',
+        summary: 'ファイルの「各行を誰が・どのコミットで最後に変更したか」を1行ずつ調査します。',
+        example: 'git blame src/tax.ts',
+        tip: 'バグ混入の原因箇所や担当者を特定する現場必須の調査コマンドです。',
       },
     ],
   },
@@ -114,8 +160,8 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
     label: 'リモート・タグ',
     entries: [
       {
-        command: 'git push -u origin <ブランチ名>',
-        summary: 'ローカルブランチをリモート（origin）へ送信し、追跡設定を行います。',
+        command: 'git push -u origin <ブランチ名> [--force]',
+        summary: 'ローカルブランチをリモート（origin）へ送信します。rebase後の更新には --force が必要な場合があります。',
         example: 'git push -u origin feature/api-path',
       },
       {
@@ -125,18 +171,13 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
       },
       {
         command: 'git pull origin <ブランチ名>',
-        summary: 'リモートの最新変更を取得して現在のブランチへマージします。競合時はマーカーが挿入されます。',
+        summary: 'リモートの最新変更を取得して現在ブランチへ統合します。競合時はエディタで解消してコミットします。',
         example: 'git pull origin main',
       },
       {
-        command: 'git tag <タグ名>',
-        summary: '現在のコミットにリリースバージョン等の目印（タグ）を付与します。',
-        example: 'git tag v2.0.0',
-      },
-      {
-        command: 'git push origin <タグ名> / git push --tags',
-        summary: 'ローカルで作成したタグをリモートへ公開します。通常の git push ではタグは送られません。',
-        example: 'git push origin v2.0.0',
+        command: 'git tag <タグ名> / git push origin <タグ名>',
+        summary: 'リリースバージョンの目印（タグ）を付与し、リモートへ公開します。--tags で全タグ一括Pushも可能です。',
+        example: 'git tag v2.0.0 && git push origin v2.0.0',
       },
     ],
   },
@@ -151,13 +192,13 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
       },
       {
         command: '管理者ロール（レビューで守る側）',
-        summary: '必ず Files changed タブで行番号付き差分を確認し、秘密鍵の直書き・ロジックバグ・重要ファイル削除を見抜きます。',
-        example: '安全なら Merge / 修正可能なら Request changes / 不要・危険なら Close PR',
-        tip: '「動くからOK」ではなく、本番環境を守る最後の砦として差分を精査しましょう。',
+        summary: '必ず Files changed タブで行番号付き差分を確認し、秘密鍵の直書き・XSS（innerHTML）・計算バグ・重要ファイル削除を見抜きます。',
+        example: '安全なら Merge / 修正可能なら Request changes / 不要なら Close PR',
+        tip: 'マージ方式は通常の Merge commit と 1コミットへまとめる Squash and merge を選べます。',
       },
       {
         command: 'コンフリクト解消手順',
-        summary: '<<<<<<< HEAD / ======= / >>>>>>> origin/main の3つのマーカー行を削除して必要なコードを統合し、保存→add→commit で完了します。',
+        summary: '<<<<<<< HEAD / ======= / >>>>>>> origin/main をエディタ（またはクイック解消ボタン）で解消し、保存→add→commit で完了します。',
         example: 'git pull origin main → エディタで解消＆保存 → git add → git commit',
       },
     ],
@@ -168,15 +209,35 @@ interface CommandGuideModalProps {
   onClose: () => void;
 }
 
-/** いつでも無料で開ける日本語Gitコマンド図鑑モーダル（ヒント使用回数にはカウントされない） */
+/** いつでも無料で開ける日本語Gitコマンド図鑑モーダル（リアルタイム検索対応・ヒント使用回数にはカウントされない） */
 export function CommandGuideModal({ onClose }: CommandGuideModalProps) {
   const [activeCategory, setActiveCategory] = useState<string>('basics');
-  const current = GUIDE_CATEGORIES.find((c) => c.id === activeCategory) ?? GUIDE_CATEGORIES[0];
+  const [query, setQuery] = useState('');
+
+  const trimmedQuery = query.trim().toLowerCase();
+
+  const visibleEntries = useMemo(() => {
+    if (!trimmedQuery) {
+      const cat = GUIDE_CATEGORIES.find((c) => c.id === activeCategory) ?? GUIDE_CATEGORIES[0];
+      return cat.entries.map((entry) => ({ ...entry, categoryLabel: cat.label }));
+    }
+    const hits: Array<GuideCommand & { categoryLabel: string }> = [];
+    for (const cat of GUIDE_CATEGORIES) {
+      for (const entry of cat.entries) {
+        const haystack = `${entry.command} ${entry.summary} ${entry.example} ${entry.tip ?? ''} ${cat.label}`.toLowerCase();
+        if (haystack.includes(trimmedQuery)) {
+          hits.push({ ...entry, categoryLabel: cat.label });
+        }
+      }
+    }
+    return hits;
+  }, [activeCategory, trimmedQuery]);
 
   const getTabIcon = (id: string) => {
     if (id === 'basics') return <Code2 className="h-3.5 w-3.5" />;
     if (id === 'branch') return <GitBranch className="h-3.5 w-3.5" />;
-    if (id === 'undo') return <BookOpen className="h-3.5 w-3.5" />;
+    if (id === 'undo') return <History className="h-3.5 w-3.5" />;
+    if (id === 'inspect') return <BookOpen className="h-3.5 w-3.5" />;
     if (id === 'remote') return <Tag className="h-3.5 w-3.5" />;
     return <ShieldCheck className="h-3.5 w-3.5" />;
   };
@@ -188,10 +249,10 @@ export function CommandGuideModal({ onClose }: CommandGuideModalProps) {
       aria-labelledby="command-guide-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px]"
     >
-      <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl animate-modal-pop">
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl animate-modal-pop">
         {/* ヘッダー */}
         <div className="flex items-center justify-between gap-2 border-b border-[#30363d] bg-[#0d1117] px-4 py-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <GitPullRequest className="h-4 w-4 text-[#58a6ff]" />
             <h2 id="command-guide-title" className="text-sm font-bold text-[#e6edf3]">
               Git コマンド図鑑（リファレンス）
@@ -210,46 +271,91 @@ export function CommandGuideModal({ onClose }: CommandGuideModalProps) {
           </button>
         </div>
 
-        {/* カテゴリタブ */}
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-[#30363d] bg-[#161b22] px-3 pt-1.5">
-          {GUIDE_CATEGORIES.map((cat) => (
-            <button
-              key={cat.id}
-              type="button"
-              onClick={() => setActiveCategory(cat.id)}
-              className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
-                cat.id === activeCategory
-                  ? 'border-[#f78166] text-[#e6edf3]'
-                  : 'border-transparent text-[#8b949e] hover:text-[#e6edf3]'
-              }`}
-            >
-              {getTabIcon(cat.id)}
-              <span>{cat.label}</span>
-            </button>
-          ))}
+        {/* キーワード検索入力 */}
+        <div className="border-b border-[#21262d] bg-[#161b22] px-4 py-2.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8b949e]" />
+            <input
+              id="command-guide-search-input"
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="キーワード検索（例: rebase, reflog, 戻す, 秘密鍵, .gitignore）"
+              className="w-full rounded-md border border-[#30363d] bg-[#0d1117] py-1.5 pl-8 pr-8 text-xs text-[#e6edf3] placeholder:text-[#6e7681] focus:border-[#58a6ff] focus:outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="検索語をクリア"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#8b949e] hover:text-[#e6edf3]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* カテゴリタブ（検索未入力時のみ強調表示、折り返し対応でクリップなし） */}
+        {!trimmedQuery && (
+          <div className="flex flex-wrap items-center gap-1 border-b border-[#30363d] bg-[#161b22] px-3 py-1.5">
+            {GUIDE_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setActiveCategory(cat.id)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  cat.id === activeCategory
+                    ? 'border-[#58a6ff]/60 bg-[#1f6feb]/20 text-[#e6edf3]'
+                    : 'border-transparent text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
+                }`}
+              >
+                {getTabIcon(cat.id)}
+                <span>{cat.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* コマンド一覧 */}
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-          {current.entries.map((item) => (
-            <div
-              key={item.command}
-              className="rounded-lg border border-[#30363d] bg-[#0d1117] p-3 space-y-1.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <code className="font-mono text-xs font-bold text-[#79c0ff]">
-                  {item.command}
-                </code>
-                <span className="rounded border border-[#21262d] bg-[#161b22] px-2 py-0.5 font-mono text-[11px] text-[#3fb950]">
-                  例: {item.example}
-                </span>
-              </div>
-              <p className="text-xs leading-relaxed text-[#c9d1d9]">{item.summary}</p>
-              {item.tip && (
-                <p className="text-[11px] text-[#e3b341]">💡 {item.tip}</p>
-              )}
+          {trimmedQuery && (
+            <div className="text-[11px] text-[#8b949e]">
+              「<strong className="text-[#e6edf3]">{query}</strong>」の検索結果:{' '}
+              <strong className="text-[#58a6ff]">{visibleEntries.length}</strong> 件
             </div>
-          ))}
+          )}
+
+          {visibleEntries.length === 0 ? (
+            <div className="rounded-lg border border-[#30363d] bg-[#0d1117] px-4 py-8 text-center text-xs text-[#8b949e]">
+              一致するコマンドが見つかりませんでした。別のキーワードで検索してみてください。
+            </div>
+          ) : (
+            visibleEntries.map((item) => (
+              <div
+                key={`${item.categoryLabel}-${item.command}`}
+                className="rounded-lg border border-[#30363d] bg-[#0d1117] p-3 space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="font-mono text-xs font-bold text-[#79c0ff]">
+                      {item.command}
+                    </code>
+                    {trimmedQuery && (
+                      <span className="rounded border border-[#30363d] bg-[#161b22] px-1.5 py-0.2 text-[10px] text-[#8b949e]">
+                        {item.categoryLabel}
+                      </span>
+                    )}
+                  </div>
+                  <span className="rounded border border-[#21262d] bg-[#161b22] px-2 py-0.5 font-mono text-[11px] text-[#3fb950]">
+                    例: {item.example}
+                  </span>
+                </div>
+                <p className="text-xs leading-relaxed text-[#c9d1d9]">{item.summary}</p>
+                {item.tip && <p className="text-[11px] text-[#e3b341]">💡 {item.tip}</p>}
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

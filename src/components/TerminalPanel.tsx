@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { CornerDownLeft, Play, Terminal as TerminalIcon, Trash2, PencilLine } from 'lucide-react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import { CornerDownLeft, PencilLine, Play, Terminal as TerminalIcon, Trash2 } from 'lucide-react';
 import { getCurrentBranch, type GitRepoState, type TerminalLine } from '../git/index.ts';
 
 /** ターミナル下部に並べるクイック入力チップ */
@@ -21,6 +21,9 @@ interface TerminalPanelProps {
   repoState: GitRepoState;
   entries: TerminalEntry[];
   quickChips: QuickCommandChip[];
+  inputValue: string;
+  onInputChange: (value: string) => void;
+  inputRef?: RefObject<HTMLInputElement | null>;
   onExecuteCommand: (command: string) => void;
   onClear: () => void;
 }
@@ -47,15 +50,22 @@ const GIT_SUBCOMMANDS = [
   'switch',
   'checkout',
   'merge',
+  'rebase',
   'fetch',
   'pull',
   'push',
   'stash',
   'tag',
   'cherry-pick',
-  'log',
-  'restore',
+  'revert',
   'reset',
+  'restore',
+  'reflog',
+  'log',
+  'show',
+  'blame',
+  'mv',
+  'rm',
 ];
 
 /** Git CLI風の出力・履歴・Tab補完・クイック入力チップを備えた疑似ターミナル */
@@ -63,14 +73,17 @@ export function TerminalPanel({
   repoState,
   entries,
   quickChips,
+  inputValue,
+  onInputChange,
+  inputRef: externalInputRef,
   onExecuteCommand,
   onClear,
 }: TerminalPanelProps) {
-  const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const outputRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const internalInputRef = useRef<HTMLInputElement>(null);
+  const activeInputRef = externalInputRef ?? internalInputRef;
 
   const currentBranch = getCurrentBranch(repoState) ?? 'detached';
 
@@ -85,13 +98,13 @@ export function TerminalPanel({
     if (!trimmed) return;
     setHistory((prev) => [trimmed, ...prev.slice(0, 49)]);
     setHistoryIndex(-1);
-    setInput('');
+    onInputChange('');
     onExecuteCommand(trimmed);
   };
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    submitCommand(input);
+    submitCommand(inputValue);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -100,7 +113,7 @@ export function TerminalPanel({
       if (history.length === 0) return;
       const nextIdx = Math.min(history.length - 1, historyIndex + 1);
       setHistoryIndex(nextIdx);
-      setInput(history[nextIdx]);
+      onInputChange(history[nextIdx]);
       return;
     }
 
@@ -108,35 +121,36 @@ export function TerminalPanel({
       e.preventDefault();
       if (historyIndex <= 0) {
         setHistoryIndex(-1);
-        setInput('');
+        onInputChange('');
       } else {
         const nextIdx = historyIndex - 1;
         setHistoryIndex(nextIdx);
-        setInput(history[nextIdx]);
+        onInputChange(history[nextIdx]);
       }
       return;
     }
 
-    // Tab 補完（サブコマンド・ブランチ名・ファイル名）
+    // Tab 補完（サブコマンド・ブランチ名・タグ名・ファイル名）
     if (e.key === 'Tab') {
       e.preventDefault();
-      const parts = input.split(' ');
+      const parts = inputValue.split(' ');
       if (parts.length === 2 && parts[0] === 'git') {
         const prefix = parts[1];
         const match = GIT_SUBCOMMANDS.find((s) => s.startsWith(prefix));
         if (match) {
-          setInput(`git ${match} `);
+          onInputChange(`git ${match} `);
         }
       } else if (parts.length >= 3 && parts[0] === 'git') {
         const last = parts[parts.length - 1];
         const candidates = [
           ...Object.keys(repoState.branches),
+          ...Object.keys(repoState.tags),
           ...Object.keys(repoState.workingDir),
         ];
         const match = candidates.find((c) => c.startsWith(last));
         if (match) {
           parts[parts.length - 1] = match;
-          setInput(parts.join(' '));
+          onInputChange(parts.join(' '));
         }
       }
     }
@@ -145,26 +159,26 @@ export function TerminalPanel({
   const handleChipClick = (chip: QuickCommandChip) => {
     if (chip.executeImmediately) {
       submitCommand(chip.command);
-      inputRef.current?.focus();
+      activeInputRef.current?.focus();
       return;
     }
-    setInput(chip.command);
+    onInputChange(chip.command);
     requestAnimationFrame(() => {
-      if (!inputRef.current) return;
-      inputRef.current.focus();
-      // "" が含まれる場合はクォート内へカーソルを配置する
+      const el = activeInputRef.current;
+      if (!el) return;
+      el.focus();
       const quoteIdx = chip.command.lastIndexOf('""');
       if (quoteIdx !== -1) {
-        inputRef.current.setSelectionRange(quoteIdx + 1, quoteIdx + 1);
+        el.setSelectionRange(quoteIdx + 1, quoteIdx + 1);
       } else {
         const len = chip.command.length;
-        inputRef.current.setSelectionRange(len, len);
+        el.setSelectionRange(len, len);
       }
     });
   };
 
   return (
-    <div className="flex h-full min-h-[460px] flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#010409]">
+    <div className="flex h-full min-h-[400px] flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#010409]">
       {/* ターミナルヘッダー */}
       <div className="flex items-center justify-between gap-2 border-b border-[#30363d] bg-[#161b22] px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -196,7 +210,7 @@ export function TerminalPanel({
       {/* ログ出力エリア */}
       <div
         ref={outputRef}
-        onClick={() => inputRef.current?.focus()}
+        onClick={() => activeInputRef.current?.focus()}
         className="flex-1 overflow-y-auto p-3 font-mono text-xs leading-5 space-y-2.5 cursor-text"
       >
         {entries.map((entry) => (
@@ -262,13 +276,13 @@ export function TerminalPanel({
           ({currentBranch})$
         </span>
         <input
-          ref={inputRef}
+          ref={activeInputRef}
           id="terminal-command-input"
           type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
+          value={inputValue}
+          onChange={(e) => onInputChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="git status / git add . / git commit -m ..."
+          placeholder="git status / git add . / git rebase main ..."
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}

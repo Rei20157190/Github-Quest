@@ -1,5 +1,14 @@
 import { useMemo, useState } from 'react';
-import { CloudDownload, GitBranch, GitCommitHorizontal, GitMerge, Tag } from 'lucide-react';
+import {
+  Check,
+  CloudDownload,
+  Copy,
+  GitBranch,
+  GitCommitHorizontal,
+  GitMerge,
+  Tag,
+  Terminal,
+} from 'lucide-react';
 import {
   collectCommitsSorted,
   getCommitDiff,
@@ -13,6 +22,8 @@ import { UnifiedDiffViewer } from './UnifiedDiffViewer.tsx';
 
 interface CommitsTabProps {
   repoState: GitRepoState;
+  /** コミットSHAやコマンドをターミナル入力欄へ差し込むコールバック */
+  onInsertTerminalText?: (text: string, mode?: 'append' | 'replace') => void;
 }
 
 const LANE_COLORS = ['#58a6ff', '#3fb950', '#f0883e', '#39c5cf', '#f78166', '#e3b341'];
@@ -40,7 +51,6 @@ function buildCommitGraphLayout(commits: GitCommit[]): {
   nodeByHash: Map<string, GraphNodeLayout>;
   laneCount: number;
 } {
-  // 現在アクティブな各レーンが「次に期待している親コミットハッシュ」を追跡する
   const activeLanes: Array<string | null> = [];
   const nodes: GraphNodeLayout[] = [];
   const nodeByHash = new Map<string, GraphNodeLayout>();
@@ -51,7 +61,6 @@ function buildCommitGraphLayout(commits: GitCommit[]): {
     let lane = activeLanes.findIndex((expected) => expected === commit.hash);
 
     if (lane === -1) {
-      // 空きレーンを探す（無ければ新規レーン確保）
       const freeLane = activeLanes.findIndex((expected) => expected === null);
       if (freeLane !== -1) {
         lane = freeLane;
@@ -61,7 +70,6 @@ function buildCommitGraphLayout(commits: GitCommit[]): {
       }
     }
 
-    // 同じコミットを指していた重複レーンは解放（ブランチ合流）
     for (let l = 0; l < activeLanes.length; l++) {
       if (l !== lane && activeLanes[l] === commit.hash) {
         activeLanes[l] = null;
@@ -74,7 +82,6 @@ function buildCommitGraphLayout(commits: GitCommit[]): {
     nodes.push(layout);
     nodeByHash.set(commit.hash, layout);
 
-    // 第1親は現在のレーンを継続、第2親（マージ元）は別レーンへ配置
     const firstParent = commit.parents[0] ?? null;
     activeLanes[lane] = firstParent;
 
@@ -97,20 +104,19 @@ function buildCommitGraphLayout(commits: GitCommit[]): {
   return { nodes, nodeByHash, laneCount: maxLane + 1 };
 }
 
-/** GitHub の Commits タブ（リアルタイムSVG履歴グラフ + HEAD / origin/* ラベル + 差分展開） */
-export function CommitsTab({ repoState }: CommitsTabProps) {
+/** GitHub の Commits タブ（リアルタイムSVG履歴グラフ + HEAD / origin/* ラベル + 1クリックSHAターミナル入力 + 差分展開） */
+export function CommitsTab({ repoState, onInsertTerminalText }: CommitsTabProps) {
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
+  const [copiedHash, setCopiedHash] = useState<string | null>(null);
 
   const currentBranch = getCurrentBranch(repoState);
   const headHash = getHeadCommitHash(repoState);
 
-  // ローカル＋リモートの全コミットを統合してDAG全体を見える化
   const mergedCommits = useMemo(
     () => ({ ...repoState.remote.commits, ...repoState.commits }),
     [repoState.commits, repoState.remote.commits],
   );
 
-  // リモート側にローカル未fetchの更新があるかチェック
   const unfetchedRemoteBranches = useMemo(() => {
     const list: string[] = [];
     for (const [b, rHash] of Object.entries(repoState.remote.branches)) {
@@ -136,7 +142,6 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
     [sortedCommits],
   );
 
-  // コミットごとの ref ラベル（HEAD -> main / ローカルブランチ / origin/*）を構築
   const refsByHash = useMemo(() => {
     const map = new Map<string, RefTag[]>();
     const push = (hash: string, tag: RefTag) => {
@@ -209,6 +214,17 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
     [repoState, activeCommitHash],
   );
 
+  const handleInsertSha = (hash: string) => {
+    const short = shortHash(hash);
+    if (onInsertTerminalText) {
+      onInsertTerminalText(short, 'append');
+    }
+    setCopiedHash(hash);
+    window.setTimeout(() => {
+      setCopiedHash((cur) => (cur === hash ? null : cur));
+    }, 1500);
+  };
+
   const svgWidth = GRAPH_LEFT_PAD * 2 + Math.max(1, laneCount) * LANE_WIDTH;
   const svgHeight = Math.max(ROW_HEIGHT, nodes.length * ROW_HEIGHT);
 
@@ -239,6 +255,11 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
           <div className="flex items-center gap-2 font-semibold text-[#e6edf3]">
             <GitCommitHorizontal className="h-4 w-4 text-[#58a6ff]" />
             <span>リアルタイム履歴グラフ（{nodes.length} コミット）</span>
+            {repoState.reflog.length > 0 && (
+              <span className="rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.2 font-mono text-[10px] font-normal text-[#8b949e]">
+                reflog {repoState.reflog.length}件
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#8b949e]">
             <span className="inline-flex items-center gap-1">
@@ -336,18 +357,21 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
                 const refs = refsByHash.get(commit.hash) ?? [];
                 const isSelected = commit.hash === activeCommitHash;
                 const isMerge = commit.parents.length > 1;
+                const justInserted = copiedHash === commit.hash;
 
                 return (
-                  <button
+                  <div
                     key={commit.hash}
-                    type="button"
-                    onClick={() => setSelectedHash(commit.hash)}
                     style={{ height: `${ROW_HEIGHT}px` }}
-                    className={`flex w-full items-center justify-between gap-3 px-3.5 text-left transition-colors ${
+                    className={`flex w-full items-center justify-between gap-2 px-3.5 transition-colors ${
                       isSelected ? 'bg-[#1f6feb]/15' : 'hover:bg-[#1c2128]'
                     }`}
                   >
-                    <div className="min-w-0 flex-1 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedHash(commit.hash)}
+                      className="min-w-0 flex-1 space-y-1 text-left"
+                    >
                       <div className="flex items-center gap-1.5 overflow-hidden">
                         {isMerge && (
                           <GitMerge className="h-3.5 w-3.5 shrink-0 text-[#58a6ff]" />
@@ -384,12 +408,24 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
                           );
                         })}
                       </div>
-                    </div>
+                    </button>
 
-                    <span className="shrink-0 rounded border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[11px] text-[#79c0ff]">
-                      {shortHash(commit.hash)}
-                    </span>
-                  </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleInsertSha(commit.hash)}
+                        title="このコミットSHAをターミナル入力欄へ差し込む"
+                        className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[11px] text-[#79c0ff] hover:border-[#58a6ff] hover:bg-[#1f6feb]/15 transition-colors"
+                      >
+                        <span>{shortHash(commit.hash)}</span>
+                        {justInserted ? (
+                          <Check className="h-3 w-3 text-[#3fb950]" />
+                        ) : (
+                          <Copy className="h-2.5 w-2.5 opacity-70" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -397,7 +433,7 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
         </div>
       </div>
 
-      {/* 選択中コミットの差分ビューア */}
+      {/* 選択中コミットの差分ビューア + ワンクリックコマンド差し込み */}
       {activeCommit && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8b949e]">
@@ -408,6 +444,46 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
             </span>
             <span>作成者: {activeCommit.author}</span>
           </div>
+
+          {onInsertTerminalText && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="inline-flex items-center gap-1 text-[#8b949e]">
+                <Terminal className="h-3 w-3" />
+                ターミナルへ入力:
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onInsertTerminalText(`git show ${shortHash(activeCommit.hash)}`, 'replace')
+                }
+                className="rounded border border-[#30363d] bg-[#161b22] px-2 py-0.5 font-mono text-[#79c0ff] hover:border-[#58a6ff] transition-colors"
+              >
+                git show {shortHash(activeCommit.hash)}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onInsertTerminalText(
+                    `git cherry-pick ${shortHash(activeCommit.hash)}`,
+                    'replace',
+                  )
+                }
+                className="rounded border border-[#30363d] bg-[#161b22] px-2 py-0.5 font-mono text-[#56d364] hover:border-[#3fb950] transition-colors"
+              >
+                git cherry-pick {shortHash(activeCommit.hash)}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onInsertTerminalText(`git revert ${shortHash(activeCommit.hash)}`, 'replace')
+                }
+                className="rounded border border-[#30363d] bg-[#161b22] px-2 py-0.5 font-mono text-[#f0883e] hover:border-[#f0883e] transition-colors"
+              >
+                git revert {shortHash(activeCommit.hash)}
+              </button>
+            </div>
+          )}
+
           <UnifiedDiffViewer
             diffs={activeCommitDiffs}
             emptyMessage="このコミットにファイル変更差分はありません。"

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Crown,
   Flame,
+  FlaskConical,
   GitBranch,
   GitMerge,
   GitPullRequest,
@@ -35,6 +36,7 @@ import { RoleBadge } from './RoleBadge.tsx';
 interface CampaignMapProps {
   progress: PlayerProgress;
   onSelectStage: (stageId: string) => void;
+  onOpenSandbox: () => void;
   onToggleUnlockAll: () => void;
   onResetAllProgress: () => void;
   onOpenCommandGuide: () => void;
@@ -69,6 +71,7 @@ function AchievementIcon({ icon }: { icon: AchievementStatus['icon'] }) {
 export function CampaignMap({
   progress,
   onSelectStage,
+  onOpenSandbox,
   onToggleUnlockAll,
   onResetAllProgress,
   onOpenCommandGuide,
@@ -184,12 +187,22 @@ export function CampaignMap({
           </div>
         </div>
 
-        {/* 操作バー（全ステージ解放トグル・実績コレクション・コマンド図鑑・リセット） */}
+        {/* 操作バー（フリー演習サンドボックス・全ステージ解放トグル・実績コレクション・コマンド図鑑・リセット） */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#21262d] pt-4">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              id="open-sandbox-btn"
+              type="button"
+              onClick={onOpenSandbox}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#388bfd]/60 bg-[#1f6feb]/20 px-3 py-1.5 text-xs font-semibold text-[#79c0ff] hover:bg-[#1f6feb]/30 transition-colors"
+            >
+              <FlaskConical className="h-3.5 w-3.5" />
+              <span>フリー演習サンドボックス</span>
+            </button>
+
             <label
               htmlFor="unlock-all-toggle"
-              className="inline-flex cursor-pointer items-center gap-2.5 text-xs text-[#c9d1d9] select-none"
+              className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#c9d1d9] select-none"
             >
               <button
                 id="unlock-all-toggle"
@@ -215,7 +228,7 @@ export function CampaignMap({
                 ) : (
                   <Lock className="h-3.5 w-3.5 text-[#8b949e]" />
                 )}
-                全ステージ解放（自由練習）
+                全ステージ解放
               </span>
             </label>
 

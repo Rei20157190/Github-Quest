@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import {
   BookMarked,
   Code2,
@@ -8,11 +8,11 @@ import {
   Terminal as TerminalIcon,
 } from 'lucide-react';
 import type { GitRepoState } from '../git/index.ts';
+import type { PlayerRole } from '../game/roles.ts';
 import { CodeTab } from './CodeTab.tsx';
 import { CommitsTab } from './CommitsTab.tsx';
-import { PullRequestsTab } from './PullRequestsTab.tsx';
+import { PullRequestsTab, type MergeStrategy } from './PullRequestsTab.tsx';
 import { RoleBadge } from './RoleBadge.tsx';
-import type { PlayerRole } from '../game/roles.ts';
 import {
   TerminalPanel,
   type QuickCommandChip,
@@ -41,12 +41,12 @@ interface RepositoryWorkspaceProps {
     baseBranch: string;
     headBranch: string;
   }) => { ok: boolean; error?: string; prNumber?: number };
-  onMergePr: (prNumber: number) => { ok: boolean; error?: string };
+  onMergePr: (prNumber: number, strategy?: MergeStrategy) => { ok: boolean; error?: string };
   onClosePr?: (prNumber: number) => { ok: boolean; error?: string };
   onReopenPr?: (prNumber: number) => { ok: boolean; error?: string };
   onRequestChanges: (prNumber: number, comment: string) => { ok: boolean; error?: string };
   onCommentPr: (prNumber: number, comment: string) => { ok: boolean; error?: string };
-  /** 上部に差し込むミッション進捗・ヒント用スロット */
+  /** 上部に差し込むミッション進捗・ヒント用スロットまたはサンドボックス操作バー */
   missionBanner?: ReactNode;
 }
 
@@ -77,12 +77,33 @@ export function RepositoryWorkspace({
   missionBanner,
 }: RepositoryWorkspaceProps) {
   const [mobilePane, setMobilePane] = useState<'github' | 'terminal'>('github');
+  const [terminalInput, setTerminalInput] = useState('');
+  const terminalInputRef = useRef<HTMLInputElement>(null);
 
   const openPrCount = repoState.remote.pullRequests.filter((p) => p.status === 'open').length;
   const totalCommitCount = Object.keys({
     ...repoState.remote.commits,
     ...repoState.commits,
   }).length;
+
+  /** CommitsTabなどからSHAやコマンドをターミナル入力欄へ差し込む */
+  const handleInsertTerminalText = (text: string, mode: 'append' | 'replace' = 'append') => {
+    setTerminalInput((prev) => {
+      if (mode === 'replace' || !prev.trim()) {
+        return text;
+      }
+      const sep = prev.endsWith(' ') ? '' : ' ';
+      return `${prev}${sep}${text}`;
+    });
+    setMobilePane('terminal');
+    requestAnimationFrame(() => {
+      const el = terminalInputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  };
 
   return (
     <div className="space-y-3">
@@ -167,7 +188,7 @@ export function RepositoryWorkspace({
         </nav>
       </div>
 
-      {/* ミッションガイドバナー（ステージ実行時に表示） */}
+      {/* ミッションガイドバナー（ステージ実行時 / サンドボックス実行時に表示） */}
       {missionBanner}
 
       {/* モバイル用ペイン切替（xl未満で表示） */}
@@ -226,20 +247,28 @@ export function RepositoryWorkspace({
               onCommentPr={onCommentPr}
             />
           )}
-          {activeTab === 'commits' && <CommitsTab repoState={repoState} />}
+          {activeTab === 'commits' && (
+            <CommitsTab
+              repoState={repoState}
+              onInsertTerminalText={handleInsertTerminalText}
+            />
+          )}
         </section>
 
         <aside
           aria-label="Git疑似ターミナル"
-          className={`xl:col-span-5 xl:sticky xl:top-4 ${
+          className={`xl:col-span-5 xl:sticky xl:top-14 ${
             mobilePane === 'terminal' ? 'block' : 'hidden xl:block'
           }`}
         >
-          <div className="xl:h-[calc(100vh-11rem)] xl:max-h-[760px]">
+          <div className="xl:h-[calc(100vh-7.5rem)] xl:min-h-[420px] xl:max-h-[660px]">
             <TerminalPanel
               repoState={repoState}
               entries={terminalEntries}
               quickChips={quickChips}
+              inputValue={terminalInput}
+              onInputChange={setTerminalInput}
+              inputRef={terminalInputRef}
               onExecuteCommand={onExecuteCommand}
               onClear={onClearTerminal}
             />

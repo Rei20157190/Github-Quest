@@ -1,6 +1,7 @@
 import { ArrowRight, Award, Map, Star, Terminal, Trophy, X } from 'lucide-react';
 import type { AchievementStatus, RankInfo } from '../game/progression.ts';
 import type { StageDefinition } from '../game/stages.ts';
+import { RichInlineText } from './RichInlineText.tsx';
 
 interface StageClearModalProps {
   stage: StageDefinition;
@@ -131,7 +132,7 @@ export function StageClearModal({
 
           {/* 学びの振り返り */}
           <p className="rounded-lg border border-[#21262d] bg-[#0d1117]/60 p-3 text-left text-xs leading-relaxed text-[#c9d1d9]">
-            {stage.clearSummary}
+            <RichInlineText text={stage.clearSummary} />
           </p>
 
           {/* アクションボタン */}

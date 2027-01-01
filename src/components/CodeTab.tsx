@@ -3,7 +3,10 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Code2,
+  EyeOff,
   FileCode2,
+  FileDiff,
   FilePlus2,
   GitBranch,
   RotateCcw,
@@ -11,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  diffTrees,
   getCurrentBranch,
   getHeadCommitHash,
   getWorkingTreeStatus,
@@ -18,6 +22,7 @@ import {
   shortHash,
   type GitRepoState,
 } from '../git/index.ts';
+import { UnifiedDiffViewer } from './UnifiedDiffViewer.tsx';
 
 interface CodeTabProps {
   repoState: GitRepoState;
@@ -26,7 +31,57 @@ interface CodeTabProps {
   onSwitchBranch: (branchName: string) => void;
 }
 
-/** GitHub の Code タブ（ブランチ選択・ファイル一覧・行番号付き編集エディタ・保存ボタン） */
+/**
+ * コンフリクトマーカー（<<<<<<< / ======= / >>>>>>>）を一括解消する純粋関数。
+ * 学習者が手動編集とワンクリック解消のどちらも選べるようにする。
+ */
+function resolveConflictMarkers(content: string, mode: 'ours' | 'theirs' | 'both'): string {
+  const trailingNewline = content.endsWith('\n');
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  if (trailingNewline && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  const out: string[] = [];
+  let state: 'normal' | 'ours' | 'theirs' = 'normal';
+  let oursBuf: string[] = [];
+  let theirsBuf: string[] = [];
+
+  for (const line of lines) {
+    if (state === 'normal' && line.startsWith('<<<<<<<')) {
+      state = 'ours';
+      oursBuf = [];
+      theirsBuf = [];
+    } else if (state === 'ours' && line.trim() === '=======') {
+      state = 'theirs';
+    } else if (state === 'theirs' && line.startsWith('>>>>>>>')) {
+      if (mode === 'ours') {
+        out.push(...oursBuf);
+      } else if (mode === 'theirs') {
+        out.push(...theirsBuf);
+      } else {
+        out.push(...oursBuf, ...theirsBuf);
+      }
+      state = 'normal';
+      oursBuf = [];
+      theirsBuf = [];
+    } else if (state === 'ours') {
+      oursBuf.push(line);
+    } else if (state === 'theirs') {
+      theirsBuf.push(line);
+    } else {
+      out.push(line);
+    }
+  }
+
+  if (state !== 'normal') {
+    out.push(...oursBuf, ...theirsBuf);
+  }
+
+  return out.join('\n') + (trailingNewline ? '\n' : '');
+}
+
+/** GitHub の Code タブ（ブランチ選択・ファイル一覧・エディタ/HEAD差分切替・コンフリクトワンクリック解消補助） */
 export function CodeTab({
   repoState,
   onSaveFile,
@@ -37,6 +92,7 @@ export function CodeTab({
   const [selectedFile, setSelectedFile] = useState<string>(() => files[0] ?? '');
   const [draftRecord, setDraftRecord] = useState<{ key: string; content: string } | null>(null);
   const [savedNoticeKey, setSavedNoticeKey] = useState<string | null>(null);
+  const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFileName, setNewFileName] = useState('');
@@ -72,10 +128,22 @@ export function CodeTab({
   const activeIsConflicted = status.conflicted.includes(activeFile);
   const draftHasConflictMarkers = hasConflictMarkers(draftContent);
 
+  // HEAD コミットと現在エディタ内容との差分を計算
+  const activeHeadDiffs = useMemo(() => {
+    if (!activeFile) return [];
+    const headContent = headCommit?.tree[activeFile];
+    const oldTree: Record<string, string> =
+      headContent !== undefined ? { [activeFile]: headContent } : {};
+    return diffTrees(oldTree, { [activeFile]: draftContent });
+  }, [activeFile, headCommit, draftContent]);
+
   // ファイルごとのGit状態バッジを算出
   const getFileBadge = (filePath: string) => {
     if (status.conflicted.includes(filePath)) {
       return { text: '競合', cls: 'border-[#f85149]/50 bg-[#da3633]/25 text-[#ff7b72]' };
+    }
+    if (status.ignored.includes(filePath)) {
+      return { text: '無視', cls: 'border-[#30363d] bg-[#21262d] text-[#8b949e]' };
     }
     if (status.untracked.includes(filePath)) {
       return { text: '未追跡', cls: 'border-[#d29922]/50 bg-[#d29922]/15 text-[#e3b341]' };
@@ -122,9 +190,16 @@ export function CodeTab({
     }
     onSaveFile(trimmed, `// ${trimmed}\n`);
     setSelectedFile(trimmed);
+    setEditorMode('edit');
     setNewFileName('');
     setNewFileError(null);
     setCreatingFile(false);
+  };
+
+  const handleQuickResolve = (mode: 'ours' | 'theirs' | 'both') => {
+    const resolved = resolveConflictMarkers(draftContent, mode);
+    setDraftContent(resolved);
+    setEditorMode('edit');
   };
 
   const lineCount = Math.max(1, draftContent.split('\n').length);
@@ -205,6 +280,16 @@ export function CodeTab({
             </span>
           )}
 
+          {status.ignored.length > 0 && (
+            <span
+              title={`.gitignore で無視中: ${status.ignored.join(', ')}`}
+              className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#161b22] px-2 py-0.5 font-mono text-[11px] text-[#8b949e]"
+            >
+              <EyeOff className="h-3 w-3" />
+              無視中: {status.ignored.length}件
+            </span>
+          )}
+
           {/* ワーキングツリー状態ピル */}
           {status.conflicted.length > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-[#f85149]/50 bg-[#da3633]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#ff7b72]">
@@ -248,7 +333,7 @@ export function CodeTab({
               type="text"
               value={newFileName}
               onChange={(e) => setNewFileName(e.target.value)}
-              placeholder="例: notes.md または src/helper.ts"
+              placeholder="例: .gitignore または src/helper.ts"
               className="flex-1 min-w-[180px] rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 font-mono text-xs text-[#e6edf3] placeholder:text-[#6e7681] focus:border-[#58a6ff] focus:outline-none"
               autoFocus
             />
@@ -337,7 +422,7 @@ export function CodeTab({
           </ul>
         </div>
 
-        {/* ファイル編集エディタ */}
+        {/* ファイル編集エディタ / HEAD差分ビュー */}
         <div className="lg:col-span-8 rounded-lg border border-[#30363d] bg-[#0d1117] overflow-hidden flex flex-col">
           {/* エディタツールバー */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#30363d] bg-[#161b22] px-3 py-2">
@@ -359,7 +444,39 @@ export function CodeTab({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* エディタ / HEAD差分 切替ボタン */}
+              {activeFile && (
+                <div className="inline-flex rounded-md border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
+                  <button
+                    id="editor-mode-edit-btn"
+                    type="button"
+                    onClick={() => setEditorMode('edit')}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                      editorMode === 'edit'
+                        ? 'bg-[#21262d] text-[#e6edf3]'
+                        : 'text-[#8b949e] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    <Code2 className="h-3 w-3" />
+                    <span>編集</span>
+                  </button>
+                  <button
+                    id="editor-mode-diff-btn"
+                    type="button"
+                    onClick={() => setEditorMode('diff')}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                      editorMode === 'diff'
+                        ? 'bg-[#21262d] text-[#79c0ff]'
+                        : 'text-[#8b949e] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    <FileDiff className="h-3 w-3" />
+                    <span>HEAD差分</span>
+                  </button>
+                </div>
+              )}
+
               {isDirtyInEditor && (
                 <button
                   type="button"
@@ -394,7 +511,7 @@ export function CodeTab({
             </div>
           </div>
 
-          {/* コンフリクト解消ガイドバナー */}
+          {/* コンフリクト解消ガイド＆ワンクリック補助バナー */}
           {(activeIsConflicted || draftHasConflictMarkers) && (
             <div
               className={`border-b px-3.5 py-2.5 text-xs ${
@@ -404,23 +521,52 @@ export function CodeTab({
               }`}
             >
               {draftHasConflictMarkers ? (
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-[#f85149] mt-0.5" />
-                  <div>
-                    <p className="font-semibold text-[#ff7b72]">
-                      コンフリクトマーカー（&lt;&lt;&lt;&lt;&lt;&lt;&lt; / ======= / &gt;&gt;&gt;&gt;&gt;&gt;&gt;）が検出されました
-                    </p>
-                    <p className="mt-0.5 text-[#c9d1d9]">
-                      必要な内容を残して3つのマーカー行を削除し、「保存」→ ターミナルで{' '}
-                      <code className="rounded bg-[#0d1117] px-1 py-0.5 text-[#79c0ff]">
-                        git add {activeFile}
-                      </code>{' '}
-                      →{' '}
-                      <code className="rounded bg-[#0d1117] px-1 py-0.5 text-[#79c0ff]">
-                        git commit -m &quot;merge: コンフリクトを解消&quot;
-                      </code>{' '}
-                      を実行してください。
-                    </p>
+                <div className="space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-[#f85149] mt-0.5" />
+                    <div>
+                      <p className="font-semibold text-[#ff7b72]">
+                        コンフリクトマーカー（&lt;&lt;&lt;&lt;&lt;&lt;&lt; / ======= / &gt;&gt;&gt;&gt;&gt;&gt;&gt;）が検出されました
+                      </p>
+                      <p className="mt-0.5 text-[#c9d1d9]">
+                        下の補助ボタンまたは手動編集でマーカーを解消し、「保存」→ ターミナルで{' '}
+                        <code className="rounded bg-[#0d1117] px-1 py-0.5 text-[#79c0ff]">
+                          git add {activeFile}
+                        </code>{' '}
+                        →{' '}
+                        <code className="rounded bg-[#0d1117] px-1 py-0.5 text-[#79c0ff]">
+                          git commit -m &quot;merge: コンフリクトを解消&quot;
+                        </code>{' '}
+                        を実行してください。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                    <span className="text-[11px] font-semibold text-[#ffdcd7]">クイック解消:</span>
+                    <button
+                      id="conflict-accept-ours-btn"
+                      type="button"
+                      onClick={() => handleQuickResolve('ours')}
+                      className="rounded border border-[#388bfd]/50 bg-[#1f6feb]/20 px-2 py-0.5 text-[11px] font-semibold text-[#79c0ff] hover:bg-[#1f6feb]/30 transition-colors"
+                    >
+                      自分の変更を採用 (HEAD)
+                    </button>
+                    <button
+                      id="conflict-accept-theirs-btn"
+                      type="button"
+                      onClick={() => handleQuickResolve('theirs')}
+                      className="rounded border border-[#3fb950]/50 bg-[#238636]/20 px-2 py-0.5 text-[11px] font-semibold text-[#56d364] hover:bg-[#238636]/30 transition-colors"
+                    >
+                      相手の変更を採用 (incoming)
+                    </button>
+                    <button
+                      id="conflict-accept-both-btn"
+                      type="button"
+                      onClick={() => handleQuickResolve('both')}
+                      className="rounded border border-[#d29922]/50 bg-[#d29922]/20 px-2 py-0.5 text-[11px] font-semibold text-[#f2cc60] hover:bg-[#d29922]/30 transition-colors"
+                    >
+                      両方を残して統合
+                    </button>
                   </div>
                 </div>
               ) : (
@@ -435,46 +581,55 @@ export function CodeTab({
             </div>
           )}
 
-          {/* 行番号付きコードエディタ */}
+          {/* エディタ本体 OR HEAD差分ビュー */}
           {activeFile ? (
-            <div className="relative flex min-h-[280px] max-h-[460px] overflow-auto bg-[#0d1117] font-mono text-xs leading-6">
-              <div
-                aria-hidden="true"
-                className="select-none border-r border-[#21262d] bg-[#0d1117] px-3 py-3 text-right text-[#6e7681] shrink-0"
-              >
-                {Array.from({ length: lineCount }, (_, i) => (
-                  <div key={i}>{i + 1}</div>
-                ))}
+            editorMode === 'diff' ? (
+              <div className="min-h-[280px] max-h-[460px] overflow-auto p-3">
+                <UnifiedDiffViewer
+                  diffs={activeHeadDiffs}
+                  emptyMessage="最新コミット（HEAD）からの変更差分はありません。"
+                />
               </div>
-              <textarea
-                id="code-editor-textarea"
-                aria-label={`${activeFile} のコードエディタ`}
-                value={draftContent}
-                onChange={(e) => setDraftContent(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault();
-                    if (isDirtyInEditor) handleSave();
-                    return;
-                  }
-                  if (e.key === 'Tab') {
-                    e.preventDefault();
-                    const el = e.currentTarget;
-                    const start = el.selectionStart;
-                    const end = el.selectionEnd;
-                    const nextVal =
-                      draftContent.slice(0, start) + '  ' + draftContent.slice(end);
-                    setDraftContent(nextVal);
-                    requestAnimationFrame(() => {
-                      el.selectionStart = el.selectionEnd = start + 2;
-                    });
-                  }
-                }}
-                spellCheck={false}
-                className="w-full min-h-[280px] resize-none bg-transparent p-3 font-mono text-xs leading-6 text-[#e6edf3] focus:outline-none whitespace-pre overflow-x-auto"
-                rows={Math.max(12, lineCount + 1)}
-              />
-            </div>
+            ) : (
+              <div className="relative flex min-h-[280px] max-h-[460px] overflow-auto bg-[#0d1117] font-mono text-xs leading-6">
+                <div
+                  aria-hidden="true"
+                  className="select-none border-r border-[#21262d] bg-[#0d1117] px-3 py-3 text-right text-[#6e7681] shrink-0"
+                >
+                  {Array.from({ length: lineCount }, (_, i) => (
+                    <div key={i}>{i + 1}</div>
+                  ))}
+                </div>
+                <textarea
+                  id="code-editor-textarea"
+                  aria-label={`${activeFile} のコードエディタ`}
+                  value={draftContent}
+                  onChange={(e) => setDraftContent(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                      e.preventDefault();
+                      if (isDirtyInEditor) handleSave();
+                      return;
+                    }
+                    if (e.key === 'Tab') {
+                      e.preventDefault();
+                      const el = e.currentTarget;
+                      const start = el.selectionStart;
+                      const end = el.selectionEnd;
+                      const nextVal =
+                        draftContent.slice(0, start) + '  ' + draftContent.slice(end);
+                      setDraftContent(nextVal);
+                      requestAnimationFrame(() => {
+                        el.selectionStart = el.selectionEnd = start + 2;
+                      });
+                    }
+                  }}
+                  spellCheck={false}
+                  className="w-full min-h-[280px] resize-none bg-transparent p-3 font-mono text-xs leading-6 text-[#e6edf3] focus:outline-none whitespace-pre overflow-x-auto"
+                  rows={Math.max(12, lineCount + 1)}
+                />
+              </div>
+            )
           ) : (
             <div className="p-8 text-center text-xs text-[#8b949e]">
               左の一覧からファイルを選択して編集してください。

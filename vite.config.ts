@@ -24,4 +24,17 @@ function resolveBasePath(command: 'build' | 'serve'): string {
 export default defineConfig(({ command }) => ({
   base: resolveBasePath(command),
   plugins: [react(), tailwindcss()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules\/(react|react-dom)\// },
+            { name: 'vendor-icons', test: /node_modules\/lucide-react\// },
+            { name: 'game-worlds', test: /src\/game\/worlds\// },
+          ],
+        },
+      },
+    },
+  },
 }));

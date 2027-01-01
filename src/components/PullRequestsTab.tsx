@@ -27,7 +27,10 @@ import {
   type PullRequest,
 } from '../git/index.ts';
 import { getRolePermissions, type PlayerRole } from '../game/roles.ts';
+import { RichInlineText } from './RichInlineText.tsx';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer.tsx';
+
+export type MergeStrategy = 'merge' | 'squash';
 
 interface PullRequestsTabProps {
   repoState: GitRepoState;
@@ -41,14 +44,14 @@ interface PullRequestsTabProps {
     baseBranch: string;
     headBranch: string;
   }) => { ok: boolean; error?: string; prNumber?: number };
-  onMergePr: (prNumber: number) => { ok: boolean; error?: string };
+  onMergePr: (prNumber: number, strategy?: MergeStrategy) => { ok: boolean; error?: string };
   onClosePr?: (prNumber: number) => { ok: boolean; error?: string };
   onReopenPr?: (prNumber: number) => { ok: boolean; error?: string };
   onRequestChanges: (prNumber: number, comment: string) => { ok: boolean; error?: string };
   onCommentPr: (prNumber: number, comment: string) => { ok: boolean; error?: string };
 }
 
-/** GitHub の Pull requests タブ（一覧・新規PR作成・Conversation / Files changed 詳細） */
+/** GitHub の Pull requests タブ（一覧・新規PR作成・Conversation / Files changed 詳細・Squashマージ選択） */
 export function PullRequestsTab({
   repoState,
   role,
@@ -64,6 +67,7 @@ export function PullRequestsTab({
   const [filterStatus, setFilterStatus] = useState<'open' | 'merged' | 'closed'>('open');
   const [isCreating, setIsCreating] = useState(false);
   const [detailSubTab, setDetailSubTab] = useState<'conversation' | 'files'>('conversation');
+  const [mergeStrategy, setMergeStrategy] = useState<MergeStrategy>('merge');
 
   // 新規PRフォーム状態
   const remoteBranches = useMemo(
@@ -312,7 +316,7 @@ export function PullRequestsTab({
 
     const handleMergeClick = () => {
       setActionError(null);
-      const res = onMergePr(selectedPr.number);
+      const res = onMergePr(selectedPr.number, mergeStrategy);
       if (!res.ok) {
         setActionError(res.error ?? 'マージできませんでした。');
       }
@@ -524,7 +528,7 @@ export function PullRequestsTab({
                 <span className="text-[11px] text-[#8b949e]">PR を作成しました</span>
               </div>
               <div className="whitespace-pre-wrap px-3.5 py-3 text-xs leading-relaxed text-[#e6edf3]">
-                {selectedPr.description}
+                <RichInlineText text={selectedPr.description} />
               </div>
             </div>
 
@@ -556,7 +560,7 @@ export function PullRequestsTab({
                   >
                     <GitMerge className="h-4 w-4 shrink-0 text-[#58a6ff]" />
                     <span>
-                      <strong>{evt.author}</strong> — {evt.body}
+                      <strong>{evt.author}</strong> — <RichInlineText text={evt.body} />
                     </span>
                   </div>
                 );
@@ -578,7 +582,7 @@ export function PullRequestsTab({
                       <GitPullRequest className="h-4 w-4 shrink-0 text-[#3fb950]" />
                     )}
                     <span>
-                      <strong>{evt.author}</strong> — {evt.body}
+                      <strong>{evt.author}</strong> — <RichInlineText text={evt.body} />
                     </span>
                   </div>
                 );
@@ -627,7 +631,7 @@ export function PullRequestsTab({
                     )}
                   </div>
                   <div className="whitespace-pre-wrap px-3.5 py-3 text-xs leading-relaxed text-[#e6edf3]">
-                    {evt.body}
+                    <RichInlineText text={evt.body} />
                   </div>
                 </div>
               );
@@ -695,16 +699,28 @@ export function PullRequestsTab({
                 {/* アクションボタン行 */}
                 <div className="flex flex-wrap items-center gap-2 border-t border-[#21262d] pt-3">
                   {permissions.canMergePullRequest ? (
-                    <button
-                      id="merge-pr-btn"
-                      type="button"
-                      disabled={!mergeCheck.mergeable}
-                      onClick={handleMergeClick}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#238636] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2ea043] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <GitMerge className="h-4 w-4" />
-                      Merge pull request
-                    </button>
+                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                      <button
+                        id="merge-pr-btn"
+                        type="button"
+                        disabled={!mergeCheck.mergeable}
+                        onClick={handleMergeClick}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#238636] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2ea043] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      >
+                        <GitMerge className="h-4 w-4" />
+                        {mergeStrategy === 'squash' ? 'Squash and merge' : 'Merge pull request'}
+                      </button>
+                      <select
+                        id="merge-strategy-select"
+                        aria-label="マージ方式を選択"
+                        value={mergeStrategy}
+                        onChange={(e) => setMergeStrategy(e.target.value as MergeStrategy)}
+                        className="rounded-md border border-[#30363d] bg-[#0d1117] px-2 py-2 text-xs text-[#c9d1d9] focus:border-[#58a6ff] focus:outline-none"
+                      >
+                        <option value="merge">Create a merge commit</option>
+                        <option value="squash">Squash and merge</option>
+                      </select>
+                    </div>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -971,6 +987,7 @@ function RequestChangesForm({
 }) {
   const templates = [
     '秘密鍵（シークレットキー）が直書きされています。環境変数へ切り替えて再Pushしてください。',
+    'innerHTML にユーザー入力を直接代入しており XSS 脆弱性があります。textContent へ修正してください。',
     '計算ロジックにバグが見つかりました（割引が加算されています）。差分を確認して修正をお願いします。',
     '重要なファイルが誤って削除されています。この変更はマージできません。',
   ];

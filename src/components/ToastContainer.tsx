@@ -1,5 +1,6 @@
 import { AlertTriangle, Bell, CheckCircle2, ShieldAlert, X } from 'lucide-react';
 import type { BotNotification } from '../game/stages.ts';
+import { RichInlineText } from './RichInlineText.tsx';
 
 export interface ToastItem extends BotNotification {
   id: string;
@@ -37,7 +38,9 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
             <div className="mt-0.5 shrink-0">{style.icon}</div>
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="text-xs font-bold text-[#e6edf3]">{toast.title}</div>
-              <div className="text-xs leading-relaxed text-[#c9d1d9]">{toast.body}</div>
+              <div className="text-xs leading-relaxed text-[#c9d1d9]">
+                <RichInlineText text={toast.body} />
+              </div>
             </div>
             <button
               type="button"
