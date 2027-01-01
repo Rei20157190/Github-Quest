@@ -1,6 +1,6 @@
 /**
  * .gitignore パターンの簡易マッチャー。
- * コメント行（#）・ワイルドカード（*）・ディレクトリ（dir/）・否定パターン（!file）に対応する。
+ * コメント行（#）・ワイルドカード（* / ** / ?）・ディレクトリ（dir/）・否定パターン（!file）に対応する。
  */
 
 interface IgnoreRule {
@@ -9,14 +9,14 @@ interface IgnoreRule {
   regex: RegExp;
 }
 
-function globToRegex(pattern: string): RegExp {
-  const escaped = pattern
+/** glob 文字列を安全に正規表現ボディへ変換する */
+function globPatternToRegexBody(pattern: string): string {
+  return pattern
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*\*/g, '___DOUBLE_STAR___')
     .replace(/\*/g, '[^/]*')
     .replace(/\?/g, '[^/]')
     .replace(/___DOUBLE_STAR___/g, '.*');
-  return new RegExp(`^${escaped}$`);
 }
 
 /** .gitignore テキストからルール配列をパースする */
@@ -47,11 +47,12 @@ export function parseGitignore(content: string | undefined): IgnoreRule[] {
       pattern = pattern.slice(1);
     }
 
-    // パス区切りを含まないパターン（例: *.log, .env）は任意階層・ファイル名に一致
-    const effective = !anchored && !pattern.includes('/') ? `(**/)?${pattern}` : pattern;
+    const body = globPatternToRegexBody(pattern);
+    // パス区切りを含まないパターン（例: *.log, .env, dist/）は任意階層・ファイル名に一致
+    const prefix = !anchored && !pattern.includes('/') ? '(?:.*/)?' : '';
     const regex = dirOnly
-      ? new RegExp(`^(${globToRegex(effective).source.slice(1, -1)})(/.*)?$`)
-      : globToRegex(effective);
+      ? new RegExp(`^${prefix}${body}(?:/.*)?$`)
+      : new RegExp(`^${prefix}${body}$`);
 
     rules.push({ negated, dirOnly, regex });
   }
@@ -62,10 +63,11 @@ export function parseGitignore(content: string | undefined): IgnoreRule[] {
 /** 指定パスが .gitignore により無視されるべきか判定する */
 export function isPathIgnored(filePath: string, gitignoreContent: string | undefined): boolean {
   if (!gitignoreContent || filePath === '.gitignore') return false;
+  const normalized = filePath.replace(/^\/+/, '');
   const rules = parseGitignore(gitignoreContent);
   let ignored = false;
   for (const rule of rules) {
-    if (rule.regex.test(filePath)) {
+    if (rule.regex.test(normalized)) {
       ignored = !rule.negated;
     }
   }

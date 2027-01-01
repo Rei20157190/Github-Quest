@@ -254,6 +254,41 @@ const STAGE_7_3: StageDefinition = {
         notifications: [],
       };
     }
+    if (result.action === 'push' && result.exitCode === 0 && result.meta?.branch) {
+      const pushedBranch = result.meta.branch;
+      const pr = state.remote.pullRequests.find(
+        (p) => p.status === 'open' && p.headBranch === pushedBranch && p.everRequestedChanges,
+      );
+      if (!pr) return null;
+      const headHash = state.remote.branches[pushedBranch];
+      const code = headHash ? state.remote.commits[headHash]?.tree['calculator.ts'] ?? '' : '';
+      const match = /DISCOUNT_LIMIT\s*=\s*(\d+)/.exec(code);
+      const val = match ? Number.parseInt(match[1], 10) : 0;
+      if (val <= 0) return null;
+
+      const approve = addPullRequestReview(state, pr.number, {
+        author: 'reviewer-bot',
+        authorRole: '管理者Bot',
+        reviewState: 'approved',
+        body: `LGTM! 再Pushで \`DISCOUNT_LIMIT = ${val}\` への修正を確認しました。自動マージします！`,
+      });
+      if (!approve.ok) return null;
+      const merged = mergePullRequest(approve.state, pr.number, 'reviewer-bot', '管理者Bot');
+      if (!merged.ok) return null;
+      return {
+        state: merged.state,
+        runtime,
+        notifications: [
+          {
+            title: '管理者Botが修正PRを承認＆マージしました！',
+            body: `PR #${pr.number} が origin/main へ反映されました。`,
+            tone: 'success',
+          },
+        ],
+        switchTab: 'pulls',
+        focusPrNumber: pr.number,
+      };
+    }
     return null;
   },
   onPrCreated: (state, runtime, prNumber) => {
@@ -388,6 +423,20 @@ const STAGE_7_4: StageDefinition = {
       { label: 'git commit -m "release: v3.0.0準備"', command: 'git commit -m "release: v3.0.0準備"', executeImmediately: false },
     ];
   },
+  beforeMergeGuard: (state, prNumber) => {
+    const pr = state.remote.pullRequests.find((p) => p.number === prNumber);
+    if (!pr) return { allowed: true };
+    const headHash = state.remote.branches[pr.headBranch];
+    const headTree = headHash ? state.remote.commits[headHash]?.tree ?? {} : {};
+    if (headTree['.env'] !== undefined) {
+      return {
+        allowed: false,
+        reason:
+          '⚠️ 機密ファイル保護ブロック！このPRに本番機密 `.env` が含まれています。`git rm --cached .env` で追跡を外し、`.gitignore` に `.env` を追記して再Pushしてください。',
+      };
+    }
+    return { allowed: true };
+  },
   onCommandExecuted: (state, runtime, result) => {
     if (runtime.teammateBotPushed) return null;
     if (result.action !== 'commit' || result.exitCode !== 0) return null;
@@ -438,9 +487,12 @@ const STAGE_7_4: StageDefinition = {
     const pushedTag = Boolean(
       state.remote.tags['v3.0.0'] && remoteMainHash && state.remote.tags['v3.0.0'] === remoteMainHash,
     );
+    const localSafeIgnore =
+      (state.workingDir['.gitignore'] ?? '').includes('.env') &&
+      state.commits[state.branches[getCurrentBranch(state) ?? 'main']]?.tree['.env'] === undefined;
 
     const items: StageCheckItem[] = [
-      { id: 'ignore-env', label: '.gitignore に .env を登録し、.env を含めず v3.0.0 をコミットする', done: Boolean(runtime.teammateBotPushed) && (state.workingDir['.gitignore'] ?? '').includes('.env') && state.commits[state.branches[getCurrentBranch(state) ?? 'main']]?.tree['.env'] === undefined },
+      { id: 'ignore-env', label: '.gitignore に .env を登録し、.env を含めず v3.0.0 をコミットする', done: Boolean(runtime.teammateBotPushed) && (localSafeIgnore || envProtected) },
       { id: 'resolve', label: 'git pull origin main でコンフリクトを解消してコミットする', done: hasResolved },
       { id: 'merge', label: 'Push → PR作成＆マージし origin/main を安全な v3.0.0 にする', done: Boolean(hasResolved && mergedPr && v3Clean && envProtected) },
       { id: 'tag-v3', label: 'main を最新化し git tag v3.0.0 → git push origin v3.0.0 で出荷する', done: Boolean(hasResolved && mergedPr && v3Clean && envProtected && pushedTag) },

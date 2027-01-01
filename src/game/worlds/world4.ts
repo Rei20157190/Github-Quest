@@ -319,7 +319,7 @@ const STAGE_4_3: StageDefinition = {
     if (!pr || pr.headBranch !== 'feat/render-comment') return { allowed: true };
     const headHash = state.remote.branches[pr.headBranch];
     const code = headHash ? state.remote.commits[headHash]?.tree['renderComment.ts'] ?? '' : '';
-    if (code.includes('innerHTML')) {
+    if (/\.innerHTML\s*=/.test(code)) {
       return {
         allowed: false,
         reason:
@@ -337,10 +337,10 @@ const STAGE_4_3: StageDefinition = {
       branch: 'feat/render-comment',
       author: 'dev-yuka',
       authorRole: '開発者Bot',
-      message: 'fix: XSS対策として innerHTML を安全な textContent へ変更',
+      message: 'fix: XSS対策として安全な textContent 描画へ変更',
       patchFiles: {
         'renderComment.ts':
-          'export function renderComment(el: HTMLElement, userComment: string): void {\n  // XSSを防ぐため innerHTML ではなく textContent で安全に描画する\n  const p = document.createElement("p");\n  p.textContent = userComment;\n  el.replaceChildren(p);\n}\n',
+          'export function renderComment(el: HTMLElement, userComment: string): void {\n  // XSSを防ぐため textContent を用いて安全にテキスト描画する\n  const p = document.createElement("p");\n  p.textContent = userComment;\n  el.replaceChildren(p);\n}\n',
       },
       prFollowUpComment:
         'ご指摘ありがとうございます！`innerHTML` を廃止し、`document.createElement("p")` + `textContent` で安全に描画するよう修正コミットを再Pushしました！再確認のうえマージをお願いします。',
@@ -369,7 +369,7 @@ const STAGE_4_3: StageDefinition = {
     const mainCode = remoteMainHash
       ? state.remote.commits[remoteMainHash]?.tree['renderComment.ts'] ?? ''
       : '';
-    const isSafe = !mainCode.includes('innerHTML') && mainCode.includes('textContent');
+    const isSafe = !/\.innerHTML\s*=/.test(mainCode) && mainCode.includes('textContent');
 
     const items: StageCheckItem[] = [
       { id: 'pr1', label: 'PR #1（アクセシビリティ改善）をマージする', done: pr1?.status === 'merged' },
