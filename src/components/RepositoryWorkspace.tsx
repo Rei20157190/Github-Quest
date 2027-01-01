@@ -100,7 +100,7 @@ export function RepositoryWorkspace({
         {/* Code / Pull requests / Commits タブバー */}
         <nav
           aria-label="リポジトリタブ"
-          className="flex items-center gap-1 overflow-x-auto border-t border-[#21262d] px-3 pt-1"
+          className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto border-t border-[#21262d] px-2 sm:px-3 pt-1"
         >
           <button
             id="repo-tab-code"
@@ -109,13 +109,13 @@ export function RepositoryWorkspace({
               onChangeTab('code');
               setMobilePane('github');
             }}
-            className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1 sm:gap-1.5 border-b-2 px-2 sm:px-3 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'code'
                 ? 'border-[#f78166] text-[#e6edf3]'
                 : 'border-transparent text-[#8b949e] hover:text-[#e6edf3]'
             }`}
           >
-            <Code2 className="h-4 w-4" />
+            <Code2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             <span>Code</span>
           </button>
 
@@ -126,13 +126,13 @@ export function RepositoryWorkspace({
               onChangeTab('pulls');
               setMobilePane('github');
             }}
-            className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1 sm:gap-1.5 border-b-2 px-2 sm:px-3 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'pulls'
                 ? 'border-[#f78166] text-[#e6edf3]'
                 : 'border-transparent text-[#8b949e] hover:text-[#e6edf3]'
             }`}
           >
-            <GitPullRequest className="h-4 w-4" />
+            <GitPullRequest className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             <span>Pull requests</span>
             {openPrCount > 0 && (
               <span className="rounded-full bg-[#30363d] px-1.5 py-0.2 text-[11px] font-semibold text-[#e6edf3]">
@@ -148,13 +148,13 @@ export function RepositoryWorkspace({
               onChangeTab('commits');
               setMobilePane('github');
             }}
-            className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1 sm:gap-1.5 border-b-2 px-2 sm:px-3 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'commits'
                 ? 'border-[#f78166] text-[#e6edf3]'
                 : 'border-transparent text-[#8b949e] hover:text-[#e6edf3]'
             }`}
           >
-            <GitCommitHorizontal className="h-4 w-4" />
+            <GitCommitHorizontal className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             <span>Commits</span>
             <span className="rounded-full bg-[#30363d] px-1.5 py-0.2 text-[11px] text-[#c9d1d9]">
               {totalCommitCount}

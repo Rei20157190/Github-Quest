@@ -20,6 +20,24 @@ interface MissionPanelProps {
   onResetStage: () => void;
 }
 
+/** バッククォート（`...`）をGitHub風のインラインコード表示へ変換する */
+function renderInlineCode(text: string) {
+  const parts = text.split(/(`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="mx-0.5 rounded bg-[#0d1117] border border-[#30363d] px-1.5 py-0.2 font-mono text-[11px] text-[#79c0ff]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
 /** ステージ実行中に上部へ表示するミッション目標・リアルタイム進捗・ヒントパネル */
 export function MissionPanel({
   stage,
@@ -104,7 +122,9 @@ export function MissionPanel({
       {/* 展開ボディ */}
       {expanded && (
         <div className="border-t border-[#21262d] px-4 py-3 space-y-3">
-          <p className="text-xs leading-relaxed text-[#c9d1d9]">{stage.story}</p>
+          <p className="text-xs leading-relaxed text-[#c9d1d9]">
+            {renderInlineCode(stage.story)}
+          </p>
 
           {/* リアルタイム自動判定チェックリスト */}
           <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -137,7 +157,7 @@ export function MissionPanel({
               <ol className="space-y-1 text-xs text-[#e6edf3]">
                 {stage.hints.slice(0, revealedHints).map((hint, i) => (
                   <li key={i} className="leading-relaxed">
-                    {hint}
+                    {renderInlineCode(hint)}
                   </li>
                 ))}
               </ol>
