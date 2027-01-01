@@ -33,6 +33,7 @@ export function loadRepoStateFromStorage(stageId: string): GitRepoState | null {
       ...parsed,
       tags: parsed.tags ?? {},
       stashes: Array.isArray(parsed.stashes) ? parsed.stashes : [],
+      reflog: Array.isArray(parsed.reflog) ? parsed.reflog : [],
       deletedBranches: Array.isArray(parsed.deletedBranches) ? parsed.deletedBranches : [],
       stashUsedCount: typeof parsed.stashUsedCount === 'number' ? parsed.stashUsedCount : 0,
       remote: {

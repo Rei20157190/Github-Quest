@@ -1,4 +1,15 @@
 import {
+  gitBlame,
+  gitMergeAbort,
+  gitMv,
+  gitRebase,
+  gitReflog,
+  gitReset,
+  gitRevert,
+  gitRm,
+  gitShow,
+} from './advancedOps.ts';
+import {
   gitAdd,
   gitBranch,
   gitCherryPick,
@@ -77,20 +88,22 @@ function buildHelpLines(): TerminalLine[] {
     { text: 'GitRole Quest 疑似ターミナル — 利用可能なコマンド:', tone: 'info' },
     { text: '  git status                       作業ツリーとステージ状態を確認', tone: 'default' },
     { text: '  git add <ファイル | .>           変更をステージングエリアへ追加', tone: 'default' },
-    { text: '  git commit -m "メッセージ"       ステージ済みの変更をコミット', tone: 'default' },
-    { text: '  git diff [--staged]              変更差分を表示', tone: 'default' },
+    { text: '  git commit [-a] [--amend] -m ".." コミット作成・直前コミットの修正', tone: 'default' },
+    { text: '  git diff [--staged | refA refB]  変更差分を表示', tone: 'default' },
     { text: '  git branch [-a | -d <名>]        ブランチ一覧・作成・削除', tone: 'default' },
     { text: '  git switch [-c] <ブランチ>       ブランチ切り替え・新規作成', tone: 'default' },
-    { text: '  git checkout [-b] <ブランチ>     ブランチ切り替え・新規作成（従来書式）', tone: 'default' },
-    { text: '  git merge <ブランチ>             指定ブランチを現在ブランチへマージ', tone: 'default' },
-    { text: '  git fetch [origin]               リモートの最新履歴を取得', tone: 'default' },
-    { text: '  git pull [origin <ブランチ>]     リモートの変更を取得してマージ', tone: 'default' },
-    { text: '  git push [-u] [origin <参照>]    コミットやタグをリモートへ送信（--tags対応）', tone: 'default' },
+    { text: '  git merge [--abort | <ブランチ>] マージ実行・コンフリクト中止', tone: 'default' },
+    { text: '  git rebase <ブランチ>            履歴を一直線に付け替え', tone: 'default' },
+    { text: '  git fetch / pull / push [--tags] リモート同期・タグ公開', tone: 'default' },
     { text: '  git stash [list | pop | drop]    作業中の変更を一時退避・復元', tone: 'default' },
     { text: '  git tag [<名前> | -d <名前>]     リリースタグの作成・一覧・削除', tone: 'default' },
-    { text: '  git cherry-pick <ハッシュ>       指定コミットの変更だけを取り込む', tone: 'default' },
-    { text: '  git log [--oneline] [--graph] [--all]  コミット履歴を表示', tone: 'default' },
     { text: '  git restore [--staged] <ファイル> 変更やステージングを取り消す', tone: 'default' },
+    { text: '  git reset [--soft|--mixed|--hard] <ref> コミット位置を巻き戻す', tone: 'default' },
+    { text: '  git revert <ref>                 履歴を壊さず打ち消しコミットを作成', tone: 'default' },
+    { text: '  git cherry-pick <ref>            特定の1コミットだけを移植', tone: 'default' },
+    { text: '  git reflog / show / blame        HEAD移動履歴・詳細差分・行別作成者調査', tone: 'default' },
+    { text: '  git mv <元> <先> / git rm <file> ファイル名変更・削除をステージ', tone: 'default' },
+    { text: '  git log [--oneline] [--graph] [--all] [--stat] コミット履歴を表示', tone: 'default' },
     { text: '  ls / cat <ファイル> / clear      ファイル確認・画面クリア', tone: 'muted' },
   ];
 }
@@ -130,7 +143,10 @@ export function executeCommand(
   }
 
   if (cmd === 'ls') {
-    const files = Object.keys(state.workingDir).sort();
+    const showAll = args.includes('-a') || args.includes('-la') || args.includes('-al');
+    const files = Object.keys(state.workingDir)
+      .filter((f) => showAll || !f.startsWith('.'))
+      .sort();
     return {
       state,
       lines:
@@ -197,18 +213,26 @@ export function executeCommand(
       return gitAdd(state, subArgs);
 
     case 'commit': {
-      const mIndex = subArgs.findIndex((a) => a === '-m' || a === '--message');
+      const amend = subArgs.includes('--amend');
+      const all =
+        subArgs.includes('-a') ||
+        subArgs.includes('--all') ||
+        subArgs.some((a) => a === '-am' || a === '-ma');
+      const mIndex = subArgs.findIndex(
+        (a) => a === '-m' || a === '--message' || a === '-am' || a === '-ma',
+      );
       let message = '';
       if (mIndex !== -1 && subArgs[mIndex + 1] !== undefined) {
         message = subArgs[mIndex + 1];
       } else {
-        // -m"msg" 形式にも対応
-        const inlineM = subArgs.find((a) => a.startsWith('-m') && a.length > 2);
+        const inlineM = subArgs.find(
+          (a) => (a.startsWith('-m') && a.length > 2) || (a.startsWith('-am') && a.length > 3),
+        );
         if (inlineM) {
-          message = inlineM.slice(2);
+          message = inlineM.startsWith('-am') ? inlineM.slice(3) : inlineM.slice(2);
         }
       }
-      if (!message) {
+      if (!message && !amend) {
         return {
           state,
           lines: [
@@ -219,7 +243,7 @@ export function executeCommand(
           action: 'commit',
         };
       }
-      return gitCommit(state, message, author);
+      return gitCommit(state, message, author, { amend, all });
     }
 
     case 'branch':
@@ -238,8 +262,16 @@ export function executeCommand(
     }
 
     case 'merge': {
+      if (subArgs.includes('--abort')) {
+        return gitMergeAbort(state);
+      }
       const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
       return gitMerge(state, target, author);
+    }
+
+    case 'rebase': {
+      const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
+      return gitRebase(state, target, author);
     }
 
     case 'fetch': {
@@ -274,8 +306,44 @@ export function executeCommand(
       return gitCherryPick(state, target, author);
     }
 
+    case 'revert': {
+      const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
+      return gitRevert(state, target, author);
+    }
+
+    case 'reflog':
+      return gitReflog(state);
+
+    case 'show': {
+      const target = subArgs.find((a) => !a.startsWith('-')) ?? 'HEAD';
+      return gitShow(state, target);
+    }
+
+    case 'blame': {
+      const file = subArgs.find((a) => !a.startsWith('-')) ?? '';
+      return gitBlame(state, file);
+    }
+
+    case 'mv': {
+      const positional = subArgs.filter((a) => !a.startsWith('-'));
+      return gitMv(state, positional[0] ?? '', positional[1] ?? '');
+    }
+
+    case 'rm': {
+      const cached = subArgs.includes('--cached');
+      const files = subArgs.filter((a) => !a.startsWith('-'));
+      return gitRm(state, files, cached);
+    }
+
     case 'diff': {
       const staged = subArgs.includes('--staged') || subArgs.includes('--cached');
+      const positional = subArgs.filter((a) => !a.startsWith('-'));
+      if (positional.length >= 2) {
+        return gitDiff(state, false, { refA: positional[0], refB: positional[1] });
+      }
+      if (positional.length === 1) {
+        return gitDiff(state, staged, { filePath: positional[0] });
+      }
       return gitDiff(state, staged);
     }
 
@@ -283,13 +351,14 @@ export function executeCommand(
       const oneline = subArgs.includes('--oneline');
       const all = subArgs.includes('--all');
       const graph = subArgs.includes('--graph');
+      const stat = subArgs.includes('--stat');
       let limit: number | undefined;
       const nIdx = subArgs.findIndex((a) => a === '-n');
       if (nIdx !== -1 && subArgs[nIdx + 1]) {
         const parsed = Number.parseInt(subArgs[nIdx + 1], 10);
         if (!Number.isNaN(parsed) && parsed > 0) limit = parsed;
       }
-      return gitLog(state, { oneline, all, graph, limit });
+      return gitLog(state, { oneline, all, graph, stat, limit });
     }
 
     case 'restore': {
@@ -299,8 +368,24 @@ export function executeCommand(
     }
 
     case 'reset': {
-      // git reset / git reset HEAD <file> を unstage として処理
-      const files = subArgs.filter((a) => !a.startsWith('-') && a !== 'HEAD');
+      const isSoft = subArgs.includes('--soft');
+      const isHard = subArgs.includes('--hard');
+      const isMixed = subArgs.includes('--mixed');
+      const positional = subArgs.filter((a) => !a.startsWith('-'));
+
+      // --soft / --hard / --mixed 指定時、または単一引数がコミット参照（HEAD~1 / SHA等）の場合は本格的な git reset を実行
+      if (isSoft || isHard || isMixed) {
+        const mode = isSoft ? 'soft' : isHard ? 'hard' : 'mixed';
+        const targetRef = positional[0] ?? 'HEAD';
+        return gitReset(state, mode, targetRef);
+      }
+
+      if (positional.length === 1 && (positional[0].includes('~') || positional[0].includes('^') || positional[0].startsWith('HEAD@'))) {
+        return gitReset(state, 'mixed', positional[0]);
+      }
+
+      // 引数なし / git reset HEAD <file> は従来どおり unstage として処理
+      const files = positional.filter((a) => a !== 'HEAD');
       return gitRestore(state, files.length > 0 ? files : ['.'], true);
     }
 
@@ -316,15 +401,16 @@ export function executeCommand(
         pul: 'git pull',
         stsh: 'git stash',
         tga: 'git tag',
+        rebse: 'git rebase',
+        revrt: 'git revert',
+        reflg: 'git reflog',
       };
       const hint = suggestions[sub];
       return {
         state,
         lines: [
           { text: `git: '${sub}' is not a git command. See 'help'.`, tone: 'error' },
-          ...(hint
-            ? [{ text: `もしかして: ${hint}`, tone: 'warning' as const }]
-            : []),
+          ...(hint ? [{ text: `もしかして: ${hint}`, tone: 'warning' as const }] : []),
         ],
         exitCode: 1,
         action: 'other',

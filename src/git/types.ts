@@ -90,6 +90,14 @@ export interface GitStashEntry {
   createdAt: number;
 }
 
+/** git reflog の1エントリ（HEAD移動履歴） */
+export interface GitReflogEntry {
+  hash: string;
+  action: string;
+  message: string;
+  timestamp: number;
+}
+
 /** リモートリポジトリ（origin）の状態 */
 export interface GitRemoteState {
   /** リモートブランチ（refs/heads/* -> コミットハッシュ） */
@@ -126,15 +134,17 @@ export interface GitRepoState {
   mergeState: GitMergeState | null;
   /** git stash スタック（先頭 index=0 が最新 stash@{0}） */
   stashes: GitStashEntry[];
+  /** git reflog（先頭 index=0 が最新 HEAD@{0}） */
+  reflog: GitReflogEntry[];
   /** リモートリポジトリ（origin） */
   remote: GitRemoteState;
   /** 決定論的ハッシュ生成・時刻採番用の連番カウンタ */
   historyCounter: number;
   /** コンフリクトを経験した回数（ステージ判定用） */
   conflictsEncountered: number;
-  /** 削除済みブランチ名履歴（Stage 2-3 判定用） */
+  /** 削除済みブランチ名履歴（Stage 2-4 判定用） */
   deletedBranches: string[];
-  /** stash を使った回数（Stage 3-3 判定用） */
+  /** stash を使った回数（Stage 3-4 判定用） */
   stashUsedCount: number;
 }
 
@@ -157,6 +167,7 @@ export interface WorkingTreeStatus {
   staged: FileStatusItem[];
   unstaged: FileStatusItem[];
   untracked: string[];
+  ignored: string[];
   conflicted: string[];
   isClean: boolean;
 }
@@ -218,6 +229,13 @@ export interface CommandExecutionResult {
     | 'stash'
     | 'tag'
     | 'cherry-pick'
+    | 'revert'
+    | 'rebase'
+    | 'reflog'
+    | 'show'
+    | 'blame'
+    | 'mv'
+    | 'rm'
     | 'other';
   /** 追加メタ情報（Push先ブランチ名・タグ名など） */
   meta?: {
@@ -225,5 +243,6 @@ export interface CommandExecutionResult {
     tag?: string;
     commitHash?: string;
     hadConflict?: boolean;
+    amended?: boolean;
   };
 }
