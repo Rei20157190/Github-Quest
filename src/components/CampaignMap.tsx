@@ -9,7 +9,9 @@ import {
   GitBranch,
   GitMerge,
   GitPullRequest,
+  History,
   Lock,
+  Rocket,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -54,12 +56,16 @@ function AchievementIcon({ icon }: { icon: AchievementStatus['icon'] }) {
       return <ShieldCheck className="h-4 w-4" />;
     case 'conflict':
       return <GitMerge className="h-4 w-4" />;
+    case 'history':
+      return <History className="h-4 w-4" />;
+    case 'rocket':
+      return <Rocket className="h-4 w-4" />;
     case 'crown':
       return <Crown className="h-4 w-4" />;
   }
 }
 
-/** 起動時に表示するワールド別キャンペーンマップ（World 1〜5 × 1-1〜5-3 全15ステージ・実績バッジ・自由解放トグル） */
+/** 起動時に表示するワールド別キャンペーンマップ（World 1〜7 × 1-1〜7-4 全28ステージ・実績バッジ・自由解放トグル） */
 export function CampaignMap({
   progress,
   onSelectStage,
@@ -105,24 +111,32 @@ export function CampaignMap({
                   GitRole Quest
                 </h1>
                 <p className="text-xs text-[#8b949e]">
-                  全5ワールド・15ステージ（1-1〜5-3）で実践 Git と「開発者 ⇄ 管理者」を体得
+                  全{WORLDS.length}ワールド・{STAGES.length}ステージ（1-1〜7-4）で実践 Git と「開発者 ⇄ 管理者」を体得
                 </p>
               </div>
             </div>
             <p className="text-xs sm:text-sm leading-relaxed text-[#c9d1d9]">
               基本コミット・
               <code className="mx-0.5 rounded bg-[#0d1117] px-1 py-0.5 font-mono text-[11px] text-[#79c0ff]">
-                git restore
+                .gitignore
               </code>
-              ・3-wayマージ・
+              ・PRレビュー＆セキュリティ検閲・複数競合解消から、
               <code className="mx-0.5 rounded bg-[#0d1117] px-1 py-0.5 font-mono text-[11px] text-[#79c0ff]">
-                git stash
+                git revert
               </code>
-              ・PRレビュー＆秘密鍵検閲・コンフリクト解消・
+              ・
               <code className="mx-0.5 rounded bg-[#0d1117] px-1 py-0.5 font-mono text-[11px] text-[#79c0ff]">
-                git tag
+                git reflog
               </code>
-              出荷まで、本物のDAG型GitエンジンとGitHub風画面で段階的に攻略しましょう。
+              ・
+              <code className="mx-0.5 rounded bg-[#0d1117] px-1 py-0.5 font-mono text-[11px] text-[#79c0ff]">
+                git rebase
+              </code>
+              ・
+              <code className="mx-0.5 rounded bg-[#0d1117] px-1 py-0.5 font-mono text-[11px] text-[#79c0ff]">
+                git blame
+              </code>
+              まで、本物のDAG型Gitエンジンで段階的に攻略できます。
             </p>
           </div>
 
@@ -388,8 +402,8 @@ export function CampaignMap({
                 </div>
               </div>
 
-              {/* サブステージ 3カラムグリッド（1-1 / 1-2 / 1-3 等） */}
-              <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-3">
+              {/* サブステージ 4カラムグリッド（x-1〜x-4） */}
+              <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
                 {worldStages.map((stage) => {
                   const unlocked = isStageUnlocked(STAGE_IDS_IN_ORDER, stage.id, progress);
                   const record = progress.clearedStages[stage.id];
