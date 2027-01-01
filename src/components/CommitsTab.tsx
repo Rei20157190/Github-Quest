@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CloudDownload, GitBranch, GitCommitHorizontal, GitMerge } from 'lucide-react';
+import { CloudDownload, GitBranch, GitCommitHorizontal, GitMerge, Tag } from 'lucide-react';
 import {
   collectCommitsSorted,
   getCommitDiff,
@@ -29,7 +29,7 @@ interface GraphNodeLayout {
 
 interface RefTag {
   label: string;
-  kind: 'head' | 'local' | 'remote-tracking' | 'remote-unfetched';
+  kind: 'head' | 'local' | 'remote-tracking' | 'remote-unfetched' | 'tag';
 }
 
 /**
@@ -177,6 +177,20 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
       }
     }
 
+    const allTagNames = Array.from(
+      new Set([...Object.keys(repoState.tags), ...Object.keys(repoState.remote.tags)]),
+    ).sort();
+    for (const t of allTagNames) {
+      const localH = repoState.tags[t];
+      const remoteH = repoState.remote.tags[t];
+      if (localH && remoteH && localH === remoteH) {
+        push(localH, { label: `${t} (公開済)`, kind: 'tag' });
+      } else {
+        if (localH) push(localH, { label: t, kind: 'tag' });
+        if (remoteH) push(remoteH, { label: `origin:${t}`, kind: 'tag' });
+      }
+    }
+
     return map;
   }, [
     currentBranch,
@@ -184,6 +198,8 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
     repoState.branches,
     repoState.remoteTracking,
     repoState.remote.branches,
+    repoState.tags,
+    repoState.remote.tags,
   ]);
 
   const activeCommitHash = selectedHash && mergedCommits[selectedHash] ? selectedHash : headHash;
@@ -348,15 +364,21 @@ export function CommitsTab({ repoState }: CommitsTabProps) {
                               ? 'border-[#3fb950]/60 bg-[#238636]/25 text-[#56d364]'
                               : tag.kind === 'local'
                                 ? 'border-[#388bfd]/50 bg-[#1f6feb]/20 text-[#79c0ff]'
-                                : tag.kind === 'remote-unfetched'
-                                  ? 'border-[#f85149]/50 bg-[#da3633]/20 text-[#ff7b72]'
-                                  : 'border-[#f0883e]/50 bg-[#f0883e]/15 text-[#f0883e]';
+                                : tag.kind === 'tag'
+                                  ? 'border-[#e3b341]/60 bg-[#d29922]/20 text-[#f2cc60]'
+                                  : tag.kind === 'remote-unfetched'
+                                    ? 'border-[#f85149]/50 bg-[#da3633]/20 text-[#ff7b72]'
+                                    : 'border-[#f0883e]/50 bg-[#f0883e]/15 text-[#f0883e]';
                           return (
                             <span
                               key={tag.label}
                               className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.2 font-mono text-[10px] font-semibold ${cls}`}
                             >
-                              <GitBranch className="h-2.5 w-2.5" />
+                              {tag.kind === 'tag' ? (
+                                <Tag className="h-2.5 w-2.5" />
+                              ) : (
+                                <GitBranch className="h-2.5 w-2.5" />
+                              )}
                               {tag.label}
                             </span>
                           );

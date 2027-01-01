@@ -1,6 +1,7 @@
 import {
   gitAdd,
   gitBranch,
+  gitCherryPick,
   gitCommit,
   gitDiff,
   gitFetch,
@@ -9,8 +10,10 @@ import {
   gitPull,
   gitPush,
   gitRestore,
+  gitStash,
   gitStatus,
   gitSwitch,
+  gitTag,
 } from './engine.ts';
 import type { CommandExecutionResult, GitRepoState, TerminalLine } from './types.ts';
 
@@ -82,7 +85,10 @@ function buildHelpLines(): TerminalLine[] {
     { text: '  git merge <ブランチ>             指定ブランチを現在ブランチへマージ', tone: 'default' },
     { text: '  git fetch [origin]               リモートの最新履歴を取得', tone: 'default' },
     { text: '  git pull [origin <ブランチ>]     リモートの変更を取得してマージ', tone: 'default' },
-    { text: '  git push [-u] [origin <ブランチ>] ローカルコミットをリモートへ送信', tone: 'default' },
+    { text: '  git push [-u] [origin <参照>]    コミットやタグをリモートへ送信（--tags対応）', tone: 'default' },
+    { text: '  git stash [list | pop | drop]    作業中の変更を一時退避・復元', tone: 'default' },
+    { text: '  git tag [<名前> | -d <名前>]     リリースタグの作成・一覧・削除', tone: 'default' },
+    { text: '  git cherry-pick <ハッシュ>       指定コミットの変更だけを取り込む', tone: 'default' },
     { text: '  git log [--oneline] [--graph] [--all]  コミット履歴を表示', tone: 'default' },
     { text: '  git restore [--staged] <ファイル> 変更やステージングを取り消す', tone: 'default' },
     { text: '  ls / cat <ファイル> / clear      ファイル確認・画面クリア', tone: 'muted' },
@@ -250,10 +256,22 @@ export function executeCommand(
 
     case 'push': {
       const setUpstream = subArgs.includes('-u') || subArgs.includes('--set-upstream');
+      const pushTags = subArgs.includes('--tags');
       const positional = subArgs.filter((a) => !a.startsWith('-'));
       const remote = positional[0] ?? 'origin';
-      const branch = positional[1];
-      return gitPush(state, remote, branch, setUpstream);
+      const refArg = positional[1];
+      return gitPush(state, remote, refArg, setUpstream, pushTags);
+    }
+
+    case 'stash':
+      return gitStash(state, subArgs);
+
+    case 'tag':
+      return gitTag(state, subArgs);
+
+    case 'cherry-pick': {
+      const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
+      return gitCherryPick(state, target, author);
     }
 
     case 'diff': {
@@ -296,6 +314,8 @@ export function executeCommand(
         marge: 'git merge',
         puhs: 'git push',
         pul: 'git pull',
+        stsh: 'git stash',
+        tga: 'git tag',
       };
       const hint = suggestions[sub];
       return {

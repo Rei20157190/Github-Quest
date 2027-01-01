@@ -73,18 +73,23 @@ export function createInitialRepo(options: {
     head: { type: 'branch', branch: defaultBranch },
     branches: { [defaultBranch]: initialHash },
     remoteTracking: withRemote ? { [defaultBranch]: initialHash } : {},
+    tags: {},
     commits: { [initialHash]: initialCommit },
     index: { ...initialTree },
     workingDir: { ...initialTree },
     mergeState: null,
+    stashes: [],
     remote: {
       branches: withRemote ? { [defaultBranch]: initialHash } : {},
+      tags: {},
       commits: withRemote ? { [initialHash]: structuredClone(initialCommit) } : {},
       pullRequests: [],
       nextPrNumber: 1,
     },
     historyCounter: 1,
     conflictsEncountered: 0,
+    deletedBranches: [],
+    stashUsedCount: 0,
   };
 }
 
@@ -654,11 +659,15 @@ export function gitBranch(
     const next = cloneRepoState(state);
     const oldHash = shortHash(next.branches[target]);
     delete next.branches[target];
+    if (!next.deletedBranches.includes(target)) {
+      next.deletedBranches.push(target);
+    }
     return {
       state: next,
       lines: [{ text: `Deleted branch ${target} (was ${oldHash}).`, tone: 'success' }],
       exitCode: 0,
       action: 'branch',
+      meta: { branch: target },
     };
   }
 
@@ -1112,6 +1121,18 @@ export function gitFetch(state: GitRepoState, remoteName = 'origin'): CommandExe
     }
   }
 
+  for (const [tag, remoteHash] of Object.entries(next.remote.tags)) {
+    copyReachableCommits(next.remote.commits, next.commits, remoteHash);
+    if (next.tags[tag] !== remoteHash) {
+      next.tags[tag] = remoteHash;
+      updated++;
+      lines.push({
+        text: ` * [new tag]         ${tag} -> ${tag}`,
+        tone: 'info',
+      });
+    }
+  }
+
   if (updated === 0) {
     lines.push({ text: 'From origin (最新の状態です)', tone: 'muted' });
   } else {
@@ -1161,12 +1182,13 @@ export function gitPull(
   };
 }
 
-/** git push 実装 */
+/** git push 実装（通常ブランチPush / 単一タグPush / --tags 対応） */
 export function gitPush(
   state: GitRepoState,
   remoteName = 'origin',
-  branchArg?: string,
+  refArg?: string,
   setUpstream = false,
+  pushTags = false,
 ): CommandExecutionResult {
   if (remoteName !== 'origin') {
     return {
@@ -1177,7 +1199,76 @@ export function gitPush(
     };
   }
 
-  const branch = branchArg ?? getCurrentBranch(state);
+  // --tags 指定時: ローカルの全タグをリモートへ送信する
+  if (pushTags) {
+    const tagEntries = Object.entries(state.tags);
+    if (tagEntries.length === 0) {
+      return {
+        state,
+        lines: [{ text: '送信するローカルタグがありません。先に "git tag v1.0.0" 等でタグを作成してください。', tone: 'muted' }],
+        exitCode: 0,
+        action: 'push',
+      };
+    }
+    const next = cloneRepoState(state);
+    const lines: TerminalLine[] = [
+      { text: `To https://github.com/${next.owner}/${next.repoName}.git`, tone: 'muted' },
+    ];
+    let pushedCount = 0;
+    let lastTag = '';
+    for (const [tag, hash] of tagEntries) {
+      if (next.remote.tags[tag] === hash) continue;
+      copyReachableCommits(next.commits, next.remote.commits, hash);
+      next.remote.tags[tag] = hash;
+      pushedCount++;
+      lastTag = tag;
+      lines.push({ text: ` * [new tag]         ${tag} -> ${tag}`, tone: 'success' });
+    }
+    if (pushedCount === 0) {
+      return {
+        state,
+        lines: [{ text: 'Everything up-to-date', tone: 'muted' }],
+        exitCode: 0,
+        action: 'push',
+      };
+    }
+    return {
+      state: next,
+      lines,
+      exitCode: 0,
+      action: 'push',
+      meta: { tag: lastTag },
+    };
+  }
+
+  // 引数がローカルタグ名と一致する場合は単一タグPushとして処理
+  if (refArg && !state.branches[refArg] && state.tags[refArg]) {
+    const tagHash = state.tags[refArg];
+    if (state.remote.tags[refArg] === tagHash) {
+      return {
+        state,
+        lines: [{ text: 'Everything up-to-date', tone: 'muted' }],
+        exitCode: 0,
+        action: 'push',
+        meta: { tag: refArg, commitHash: tagHash },
+      };
+    }
+    const next = cloneRepoState(state);
+    copyReachableCommits(next.commits, next.remote.commits, tagHash);
+    next.remote.tags[refArg] = tagHash;
+    return {
+      state: next,
+      lines: [
+        { text: `To https://github.com/${next.owner}/${next.repoName}.git`, tone: 'muted' },
+        { text: ` * [new tag]         ${refArg} -> ${refArg}`, tone: 'success' },
+      ],
+      exitCode: 0,
+      action: 'push',
+      meta: { tag: refArg, commitHash: tagHash },
+    };
+  }
+
+  const branch = refArg ?? getCurrentBranch(state);
   if (!branch) {
     return {
       state,
@@ -1345,6 +1436,9 @@ export function getRefsByCommit(state: GitRepoState): Map<string, string[]> {
   }
   for (const [b, h] of Object.entries(state.remoteTracking).sort()) {
     pushRef(h, `origin/${b}`);
+  }
+  for (const [t, h] of Object.entries(state.tags).sort()) {
+    pushRef(h, `tag: ${t}`);
   }
   return map;
 }
@@ -1696,6 +1790,437 @@ export function getCommitDiff(state: GitRepoState, commitHash: string): FileDiff
 }
 
 /**
+ * git stash（退避 / list / pop / apply / drop）実装。
+ */
+export function gitStash(state: GitRepoState, args: string[]): CommandExecutionResult {
+  const sub = args[0] ?? 'push';
+
+  if (sub === 'list') {
+    if (state.stashes.length === 0) {
+      return {
+        state,
+        lines: [{ text: '(退避中の stash はありません)', tone: 'muted' }],
+        exitCode: 0,
+        action: 'stash',
+      };
+    }
+    return {
+      state,
+      lines: state.stashes.map((entry, idx) => ({
+        text: `stash@{${idx}}: WIP on ${entry.branch}: ${shortHash(entry.headHash)} ${entry.message}`,
+        tone: 'info' as const,
+      })),
+      exitCode: 0,
+      action: 'stash',
+    };
+  }
+
+  if (sub === 'drop') {
+    if (state.stashes.length === 0) {
+      return {
+        state,
+        lines: [{ text: 'error: No stash entries found.', tone: 'error' }],
+        exitCode: 1,
+        action: 'stash',
+      };
+    }
+    const next = cloneRepoState(state);
+    const dropped = next.stashes.shift()!;
+    return {
+      state: next,
+      lines: [{ text: `Dropped stash@{0} (${shortHash(dropped.headHash)} ${dropped.message})`, tone: 'warning' }],
+      exitCode: 0,
+      action: 'stash',
+    };
+  }
+
+  if (sub === 'pop' || sub === 'apply') {
+    if (state.stashes.length === 0) {
+      return {
+        state,
+        lines: [{ text: 'error: No stash entries found.', tone: 'error' }],
+        exitCode: 1,
+        action: 'stash',
+      };
+    }
+    if (state.mergeState) {
+      return {
+        state,
+        lines: [{ text: 'error: マージ処理中のため stash を復元できません。', tone: 'error' }],
+        exitCode: 1,
+        action: 'stash',
+      };
+    }
+    const next = cloneRepoState(state);
+    const entry = sub === 'pop' ? next.stashes.shift()! : next.stashes[0];
+    const stashBaseTree = next.commits[entry.headHash]?.tree ?? {};
+
+    // stash 時点の baseTree と退避時 workingDir の差分を現在の workingDir へ適用する
+    const allPaths = Array.from(
+      new Set([...Object.keys(stashBaseTree), ...Object.keys(entry.workingDir)]),
+    );
+    const restoredFiles: string[] = [];
+    for (const p of allPaths) {
+      if (entry.workingDir[p] !== stashBaseTree[p]) {
+        if (entry.workingDir[p] === undefined) {
+          delete next.workingDir[p];
+        } else {
+          next.workingDir[p] = entry.workingDir[p];
+        }
+        restoredFiles.push(p);
+      }
+    }
+
+    const lines: TerminalLine[] = [
+      {
+        text: `退避していた変更を復元しました: ${restoredFiles.length > 0 ? restoredFiles.join(', ') : '(変更なし)'}`,
+        tone: 'success',
+      },
+    ];
+    if (sub === 'pop') {
+      lines.push({ text: `Dropped refs/stash@{0} (${shortHash(entry.headHash)})`, tone: 'muted' });
+    }
+    return { state: next, lines, exitCode: 0, action: 'stash' };
+  }
+
+  // push / save / 引数なし: 現在の未コミット変更（未追跡ファイルも含む）を退避
+  const st = getWorkingTreeStatus(state);
+  if (st.isClean) {
+    return {
+      state,
+      lines: [{ text: 'No local changes to save', tone: 'muted' }],
+      exitCode: 0,
+      action: 'stash',
+    };
+  }
+  if (state.mergeState) {
+    return {
+      state,
+      lines: [{ text: 'error: コンフリクト未解消のまま stash はできません。', tone: 'error' }],
+      exitCode: 1,
+      action: 'stash',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  const headHash = getHeadCommitHash(next);
+  const headCommit = next.commits[headHash];
+  const branch = getCurrentBranch(next) ?? 'HEAD';
+  const mIdx = args.findIndex((a) => a === '-m' || a === '--message');
+  const customMsg = mIdx !== -1 && args[mIdx + 1] ? args[mIdx + 1] : headCommit.message;
+
+  next.stashes.unshift({
+    id: `stash-${nextTimestamp(next)}`,
+    branch,
+    message: customMsg,
+    headHash,
+    index: { ...next.index },
+    workingDir: { ...next.workingDir },
+    createdAt: Date.now(),
+  });
+  next.stashUsedCount += 1;
+
+  // ワーキングツリーとインデックスをHEAD状態へ戻す
+  next.index = { ...headCommit.tree };
+  next.workingDir = { ...headCommit.tree };
+
+  return {
+    state: next,
+    lines: [
+      {
+        text: `Saved working directory and index state WIP on ${branch}: ${shortHash(headHash)} ${customMsg}`,
+        tone: 'success',
+      },
+      {
+        text: 'ヒント: 元の変更を取り出すには "git stash pop" を実行してください。',
+        tone: 'muted',
+      },
+    ],
+    exitCode: 0,
+    action: 'stash',
+  };
+}
+
+/**
+ * git tag（一覧・作成・削除）実装。
+ */
+export function gitTag(state: GitRepoState, args: string[]): CommandExecutionResult {
+  const deleteIdx = args.findIndex((a) => a === '-d' || a === '--delete');
+  if (deleteIdx !== -1) {
+    const target = args[deleteIdx + 1];
+    if (!target) {
+      return {
+        state,
+        lines: [{ text: 'fatal: 削除するタグ名を指定してください（例: git tag -d v1.0.0）', tone: 'error' }],
+        exitCode: 128,
+        action: 'tag',
+      };
+    }
+    if (!state.tags[target]) {
+      return {
+        state,
+        lines: [{ text: `error: tag '${target}' not found.`, tone: 'error' }],
+        exitCode: 1,
+        action: 'tag',
+      };
+    }
+    const next = cloneRepoState(state);
+    const oldHash = shortHash(next.tags[target]);
+    delete next.tags[target];
+    return {
+      state: next,
+      lines: [{ text: `Deleted tag '${target}' (was ${oldHash})`, tone: 'success' }],
+      exitCode: 0,
+      action: 'tag',
+      meta: { tag: target },
+    };
+  }
+
+  // -a <name> -m "..." 形式にも対応
+  const filteredArgs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-m' || args[i] === '--message') {
+      i++;
+      continue;
+    }
+    if (args[i] === '-a' || args[i] === '--annotate') {
+      continue;
+    }
+    filteredArgs.push(args[i]);
+  }
+
+  if (filteredArgs.length === 0) {
+    const tagNames = Object.keys(state.tags).sort();
+    if (tagNames.length === 0) {
+      return {
+        state,
+        lines: [{ text: '(タグはまだ作成されていません)', tone: 'muted' }],
+        exitCode: 0,
+        action: 'tag',
+      };
+    }
+    return {
+      state,
+      lines: tagNames.map((t) => ({
+        text: `${t}  (${shortHash(state.tags[t])})`,
+        tone: 'info' as const,
+      })),
+      exitCode: 0,
+      action: 'tag',
+    };
+  }
+
+  const tagName = filteredArgs[0];
+  if (!isValidBranchName(tagName)) {
+    return {
+      state,
+      lines: [{ text: `fatal: '${tagName}' is not a valid tag name.`, tone: 'error' }],
+      exitCode: 128,
+      action: 'tag',
+    };
+  }
+  if (state.tags[tagName]) {
+    return {
+      state,
+      lines: [{ text: `fatal: tag '${tagName}' already exists`, tone: 'error' }],
+      exitCode: 128,
+      action: 'tag',
+    };
+  }
+
+  const targetRef = filteredArgs[1];
+  const targetHash = targetRef ? resolveRef(state, targetRef) : getHeadCommitHash(state);
+  if (!targetHash) {
+    return {
+      state,
+      lines: [{ text: `fatal: '${targetRef}' is not a valid commit reference.`, tone: 'error' }],
+      exitCode: 128,
+      action: 'tag',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  next.tags[tagName] = targetHash;
+  return {
+    state: next,
+    lines: [
+      { text: `タグ '${tagName}' をコミット ${shortHash(targetHash)} に作成しました。`, tone: 'success' },
+      { text: `ヒント: リモートへ送信するには "git push origin ${tagName}" または "git push --tags" を実行します。`, tone: 'muted' },
+    ],
+    exitCode: 0,
+    action: 'tag',
+    meta: { tag: tagName, commitHash: targetHash },
+  };
+}
+
+/**
+ * git cherry-pick <commit> 実装（指定コミットの差分を現在のブランチへ新しいコミットとして適用）。
+ */
+export function gitCherryPick(
+  state: GitRepoState,
+  targetRef: string,
+  author = 'you',
+): CommandExecutionResult {
+  if (!targetRef) {
+    return {
+      state,
+      lines: [{ text: 'fatal: cherry-pick するコミットハッシュを指定してください。', tone: 'error' }],
+      exitCode: 128,
+      action: 'cherry-pick',
+    };
+  }
+  const st = getWorkingTreeStatus(state);
+  if (!st.isClean) {
+    return {
+      state,
+      lines: [{ text: 'error: 未コミットの変更があるため cherry-pick できません。', tone: 'error' }],
+      exitCode: 1,
+      action: 'cherry-pick',
+    };
+  }
+  const targetHash = resolveRef(state, targetRef);
+  const targetCommit = targetHash ? state.commits[targetHash] : undefined;
+  if (!targetHash || !targetCommit) {
+    return {
+      state,
+      lines: [{ text: `fatal: bad revision '${targetRef}'`, tone: 'error' }],
+      exitCode: 128,
+      action: 'cherry-pick',
+    };
+  }
+
+  const next = cloneRepoState(state);
+  const parentHash = targetCommit.parents[0];
+  const baseTree = parentHash ? next.commits[parentHash]?.tree ?? {} : {};
+  const headHash = getHeadCommitHash(next);
+  const oursTree = next.commits[headHash].tree;
+  const theirsTree = targetCommit.tree;
+
+  const allPaths = Array.from(
+    new Set([...Object.keys(baseTree), ...Object.keys(oursTree), ...Object.keys(theirsTree)]),
+  ).sort();
+  const mergedTree: Record<string, string> = {};
+  const conflictedFiles: string[] = [];
+
+  for (const p of allPaths) {
+    const b = baseTree[p];
+    const o = oursTree[p];
+    const t = theirsTree[p];
+    if (o === t || t === b) {
+      if (o !== undefined) mergedTree[p] = o;
+    } else if (o === b) {
+      if (t !== undefined) mergedTree[p] = t;
+    } else {
+      const m = threeWayMergeText(b ?? '', o ?? '', t ?? '', 'HEAD', shortHash(targetHash));
+      mergedTree[p] = m.merged;
+      if (m.hasConflict) conflictedFiles.push(p);
+    }
+  }
+
+  if (conflictedFiles.length > 0) {
+    next.workingDir = mergedTree;
+    next.conflictsEncountered += 1;
+    return {
+      state: next,
+      lines: [
+        ...conflictedFiles.map((f) => ({
+          text: `CONFLICT (content): Merge conflict in ${f}`,
+          tone: 'error' as const,
+        })),
+        { text: 'cherry-pick でコンフリクトが発生しました。エディタで解消してコミットしてください。', tone: 'warning' },
+      ],
+      exitCode: 1,
+      action: 'cherry-pick',
+      meta: { hadConflict: true },
+    };
+  }
+
+  const timestamp = nextTimestamp(next);
+  const newHash = generateCommitHash([headHash], targetCommit.message, mergedTree, next.historyCounter);
+  next.commits[newHash] = {
+    hash: newHash,
+    parents: [headHash],
+    message: targetCommit.message,
+    author,
+    timestamp,
+    tree: { ...mergedTree },
+  };
+  if (next.head.type === 'branch') {
+    next.branches[next.head.branch] = newHash;
+  } else {
+    next.head = { type: 'detached', hash: newHash };
+  }
+  next.index = { ...mergedTree };
+  next.workingDir = { ...mergedTree };
+
+  const branchLabel = getCurrentBranch(next) ?? 'HEAD';
+  return {
+    state: next,
+    lines: [{ text: `[${branchLabel} ${shortHash(newHash)}] ${targetCommit.message}`, tone: 'success' }],
+    exitCode: 0,
+    action: 'cherry-pick',
+    meta: { branch: branchLabel, commitHash: newHash },
+  };
+}
+
+/** PRをクローズ（却下・取り下げ）する */
+export function closePullRequest(
+  state: GitRepoState,
+  prNumber: number,
+  closedBy: string,
+  closedByRole = '管理者',
+  reason?: string,
+): { ok: true; state: GitRepoState; pr: PullRequest } | { ok: false; error: string } {
+  const existing = state.remote.pullRequests.find((p) => p.number === prNumber);
+  if (!existing) {
+    return { ok: false, error: `PR #${prNumber} が見つかりません。` };
+  }
+  if (existing.status !== 'open') {
+    return { ok: false, error: `PR #${prNumber} は現在 Open 状態ではありません。` };
+  }
+  const next = cloneRepoState(state);
+  const pr = next.remote.pullRequests.find((p) => p.number === prNumber)!;
+  pr.status = 'closed';
+  pr.events.push({
+    id: `evt-${next.historyCounter}-${pr.events.length + 1}`,
+    type: 'closed',
+    author: closedBy,
+    authorRole: closedByRole,
+    body: reason?.trim() || `Pull Request #${pr.number} をクローズしました。`,
+    timestamp: nextTimestamp(next),
+  });
+  return { ok: true, state: next, pr };
+}
+
+/** クローズされたPRを再オープンする */
+export function reopenPullRequest(
+  state: GitRepoState,
+  prNumber: number,
+  reopenedBy: string,
+  reopenedByRole = '管理者',
+): { ok: true; state: GitRepoState; pr: PullRequest } | { ok: false; error: string } {
+  const existing = state.remote.pullRequests.find((p) => p.number === prNumber);
+  if (!existing) {
+    return { ok: false, error: `PR #${prNumber} が見つかりません。` };
+  }
+  if (existing.status !== 'closed') {
+    return { ok: false, error: `PR #${prNumber} は Closed 状態ではないため再オープンできません。` };
+  }
+  const next = cloneRepoState(state);
+  const pr = next.remote.pullRequests.find((p) => p.number === prNumber)!;
+  pr.status = 'open';
+  pr.events.push({
+    id: `evt-${next.historyCounter}-${pr.events.length + 1}`,
+    type: 'reopened',
+    author: reopenedBy,
+    authorRole: reopenedByRole,
+    body: `Pull Request #${pr.number} を再オープンしました。`,
+    timestamp: nextTimestamp(next),
+  });
+  return { ok: true, state: next, pr };
+}
+
+/**
  * Bot（別開発者やチームメンバー）がリモートブランチへ直接コミット＆Pushするヘルパー。
  * Stage 4の修正コミットPush・Stage 5の他メンバー先行更新を本物のGit DAG操作として再現する。
  */
@@ -1704,6 +2229,7 @@ export function commitDirectlyToRemote(
   params: {
     branch: string;
     patchFiles: Record<string, string>;
+    deleteFiles?: string[];
     message: string;
     author: string;
     authorRole?: string;
@@ -1721,6 +2247,11 @@ export function commitDirectlyToRemote(
 
   const parentTree = parentHash ? next.remote.commits[parentHash]?.tree ?? {} : {};
   const nextTree = { ...parentTree, ...params.patchFiles };
+  if (params.deleteFiles) {
+    for (const delPath of params.deleteFiles) {
+      delete nextTree[delPath];
+    }
+  }
   const timestamp = nextTimestamp(next);
   const parents = parentHash ? [parentHash] : [];
   const newHash = generateCommitHash(parents, params.message, nextTree, next.historyCounter);

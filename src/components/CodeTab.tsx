@@ -190,6 +190,21 @@ export function CodeTab({
             <strong className="text-[#e6edf3]">{branchNames.length}</strong> ブランチ
           </span>
 
+          {Object.keys(repoState.tags).length > 0 && (
+            <span className="rounded-full border border-[#388bfd]/40 bg-[#1f6feb]/15 px-2 py-0.5 font-mono text-[11px] text-[#79c0ff]">
+              タグ {Object.keys(repoState.tags).length}件
+            </span>
+          )}
+
+          {repoState.stashes.length > 0 && (
+            <span
+              title="git stash pop で退避した変更を復元できます"
+              className="rounded-full border border-[#39c5cf]/50 bg-[#39c5cf]/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#56d4dd]"
+            >
+              Stash 退避中: {repoState.stashes.length}件
+            </span>
+          )}
+
           {/* ワーキングツリー状態ピル */}
           {status.conflicted.length > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-[#f85149]/50 bg-[#da3633]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#ff7b72]">

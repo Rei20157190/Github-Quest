@@ -7,9 +7,11 @@ import {
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
+  GitPullRequestClosed,
   Lock,
   MessageSquare,
   Plus,
+  RotateCcw,
   Send,
   ShieldAlert,
   XCircle,
@@ -40,6 +42,8 @@ interface PullRequestsTabProps {
     headBranch: string;
   }) => { ok: boolean; error?: string; prNumber?: number };
   onMergePr: (prNumber: number) => { ok: boolean; error?: string };
+  onClosePr?: (prNumber: number) => { ok: boolean; error?: string };
+  onReopenPr?: (prNumber: number) => { ok: boolean; error?: string };
   onRequestChanges: (prNumber: number, comment: string) => { ok: boolean; error?: string };
   onCommentPr: (prNumber: number, comment: string) => { ok: boolean; error?: string };
 }
@@ -52,10 +56,12 @@ export function PullRequestsTab({
   onSelectPr,
   onCreatePr,
   onMergePr,
+  onClosePr,
+  onReopenPr,
   onRequestChanges,
   onCommentPr,
 }: PullRequestsTabProps) {
-  const [filterStatus, setFilterStatus] = useState<'open' | 'merged'>('open');
+  const [filterStatus, setFilterStatus] = useState<'open' | 'merged' | 'closed'>('open');
   const [isCreating, setIsCreating] = useState(false);
   const [detailSubTab, setDetailSubTab] = useState<'conversation' | 'files'>('conversation');
 
@@ -84,6 +90,7 @@ export function PullRequestsTab({
   const prs = repoState.remote.pullRequests;
   const openCount = prs.filter((p) => p.status === 'open').length;
   const mergedCount = prs.filter((p) => p.status === 'merged').length;
+  const closedCount = prs.filter((p) => p.status === 'closed').length;
 
   const selectedPr: PullRequest | undefined =
     selectedPrNumber !== null ? prs.find((p) => p.number === selectedPrNumber) : undefined;
@@ -361,10 +368,15 @@ export function PullRequestsTab({
                 <GitPullRequest className="h-3.5 w-3.5" />
                 Open
               </span>
-            ) : (
+            ) : selectedPr.status === 'merged' ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-[#1f6feb] px-2.5 py-0.5 font-semibold text-white">
                 <GitMerge className="h-3.5 w-3.5" />
                 Merged
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#da3633] px-2.5 py-0.5 font-semibold text-white">
+                <GitPullRequestClosed className="h-3.5 w-3.5" />
+                Closed
               </span>
             )}
 
@@ -459,6 +471,20 @@ export function PullRequestsTab({
                     <GitMerge className="h-3.5 w-3.5" />
                     Merge pull request
                   </button>
+                  {onClosePr && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionError(null);
+                        const res = onClosePr(selectedPr.number);
+                        if (!res.ok) setActionError(res.error ?? 'クローズできませんでした。');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs font-semibold text-[#c9d1d9] hover:border-[#f85149]/50 hover:text-[#ff7b72] transition-colors"
+                    >
+                      <GitPullRequestClosed className="h-3.5 w-3.5" />
+                      Close pull request
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -529,6 +555,28 @@ export function PullRequestsTab({
                     className="flex items-center gap-2.5 rounded-lg border border-[#388bfd]/40 bg-[#1f6feb]/15 px-3.5 py-2.5 text-xs text-[#e6edf3]"
                   >
                     <GitMerge className="h-4 w-4 shrink-0 text-[#58a6ff]" />
+                    <span>
+                      <strong>{evt.author}</strong> — {evt.body}
+                    </span>
+                  </div>
+                );
+              }
+
+              if (evt.type === 'closed' || evt.type === 'reopened') {
+                return (
+                  <div
+                    key={evt.id}
+                    className={`flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs text-[#e6edf3] ${
+                      evt.type === 'closed'
+                        ? 'border-[#f85149]/40 bg-[#da3633]/15'
+                        : 'border-[#3fb950]/40 bg-[#238636]/15'
+                    }`}
+                  >
+                    {evt.type === 'closed' ? (
+                      <GitPullRequestClosed className="h-4 w-4 shrink-0 text-[#f85149]" />
+                    ) : (
+                      <GitPullRequest className="h-4 w-4 shrink-0 text-[#3fb950]" />
+                    )}
                     <span>
                       <strong>{evt.author}</strong> — {evt.body}
                     </span>
@@ -685,6 +733,22 @@ export function PullRequestsTab({
                       Request changes
                     </button>
                   )}
+
+                  {permissions.canReviewPullRequest && onClosePr && (
+                    <button
+                      id="close-pr-btn"
+                      type="button"
+                      onClick={() => {
+                        setActionError(null);
+                        const res = onClosePr(selectedPr.number);
+                        if (!res.ok) setActionError(res.error ?? 'クローズできませんでした。');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-3.5 py-2 text-xs font-semibold text-[#c9d1d9] hover:border-[#f85149]/50 hover:text-[#ff7b72] transition-colors"
+                    >
+                      <GitPullRequestClosed className="h-4 w-4" />
+                      Close pull request
+                    </button>
+                  )}
                 </div>
 
                 {/* Request changes 入力フォーム */}
@@ -696,6 +760,26 @@ export function PullRequestsTab({
                     onCancel={() => setReviewOpen(false)}
                   />
                 )}
+              </div>
+            )}
+
+            {/* クローズ済みPRの再オープンパネル */}
+            {selectedPr.status === 'closed' && permissions.canReviewPullRequest && onReopenPr && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#30363d] bg-[#161b22] px-4 py-3 text-xs">
+                <span className="text-[#8b949e]">
+                  この Pull Request はクローズされています。
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = onReopenPr(selectedPr.number);
+                    if (!res.ok) setActionError(res.error ?? '再オープンできませんでした。');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 font-semibold text-[#e6edf3] hover:bg-[#30363d]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reopen pull request
+                </button>
               </div>
             )}
 
@@ -736,7 +820,7 @@ export function PullRequestsTab({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-lg border border-[#30363d] bg-[#161b22] p-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#30363d] bg-[#161b22] p-1 text-xs">
           <button
             type="button"
             onClick={() => setFilterStatus('open')}
@@ -761,6 +845,18 @@ export function PullRequestsTab({
             <GitMerge className="h-3.5 w-3.5 text-[#58a6ff]" />
             <span>Merged ({mergedCount})</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setFilterStatus('closed')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${
+              filterStatus === 'closed'
+                ? 'bg-[#21262d] text-[#e6edf3]'
+                : 'text-[#8b949e] hover:text-[#e6edf3]'
+            }`}
+          >
+            <GitPullRequestClosed className="h-3.5 w-3.5 text-[#f85149]" />
+            <span>Closed ({closedCount})</span>
+          </button>
         </div>
 
         <button
@@ -782,12 +878,16 @@ export function PullRequestsTab({
             <p className="text-sm font-medium text-[#e6edf3]">
               {filterStatus === 'open'
                 ? 'オープンな Pull Request はありません'
-                : 'マージ済みの Pull Request はありません'}
+                : filterStatus === 'merged'
+                  ? 'マージ済みの Pull Request はありません'
+                  : 'クローズ済みの Pull Request はありません'}
             </p>
             <p className="text-xs text-[#8b949e]">
               {filterStatus === 'open'
                 ? 'ブランチを Push した後、「New pull request」から PR を作成できます。'
-                : 'PR がマージされるとここに履歴が表示されます。'}
+                : filterStatus === 'merged'
+                  ? 'PR がマージされるとここに履歴が表示されます。'
+                  : '却下・クローズされた PR がここに表示されます。'}
             </p>
           </div>
         ) : (
@@ -812,8 +912,10 @@ export function PullRequestsTab({
                     <div className="flex min-w-0 items-start gap-2.5">
                       {pr.status === 'open' ? (
                         <GitPullRequest className="mt-0.5 h-4 w-4 shrink-0 text-[#3fb950]" />
-                      ) : (
+                      ) : pr.status === 'merged' ? (
                         <GitMerge className="mt-0.5 h-4 w-4 shrink-0 text-[#58a6ff]" />
+                      ) : (
+                        <GitPullRequestClosed className="mt-0.5 h-4 w-4 shrink-0 text-[#f85149]" />
                       )}
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -869,7 +971,8 @@ function RequestChangesForm({
 }) {
   const templates = [
     '秘密鍵（シークレットキー）が直書きされています。環境変数へ切り替えて再Pushしてください。',
-    'セキュリティ上のリスクがあるため修正をお願いします。',
+    '計算ロジックにバグが見つかりました（割引が加算されています）。差分を確認して修正をお願いします。',
+    '重要なファイルが誤って削除されています。この変更はマージできません。',
   ];
 
   return (

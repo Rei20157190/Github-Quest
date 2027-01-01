@@ -29,7 +29,17 @@ export function loadRepoStateFromStorage(stageId: string): GitRepoState | null {
     ) {
       return null;
     }
-    return parsed;
+    return {
+      ...parsed,
+      tags: parsed.tags ?? {},
+      stashes: Array.isArray(parsed.stashes) ? parsed.stashes : [],
+      deletedBranches: Array.isArray(parsed.deletedBranches) ? parsed.deletedBranches : [],
+      stashUsedCount: typeof parsed.stashUsedCount === 'number' ? parsed.stashUsedCount : 0,
+      remote: {
+        ...parsed.remote,
+        tags: parsed.remote.tags ?? {},
+      },
+    };
   } catch {
     return null;
   }

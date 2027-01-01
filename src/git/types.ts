@@ -46,7 +46,9 @@ export type PRTimelineEventType =
   | 'review_changes_requested'
   | 'review_approved'
   | 'commit_pushed'
-  | 'merged';
+  | 'merged'
+  | 'closed'
+  | 'reopened';
 
 /** PRタイムラインイベント */
 export interface PRTimelineEvent {
@@ -77,10 +79,23 @@ export interface PullRequest {
   events: PRTimelineEvent[];
 }
 
+/** git stash で退避した変更スナップショット */
+export interface GitStashEntry {
+  id: string;
+  branch: string;
+  message: string;
+  headHash: string;
+  index: Record<string, string>;
+  workingDir: Record<string, string>;
+  createdAt: number;
+}
+
 /** リモートリポジトリ（origin）の状態 */
 export interface GitRemoteState {
   /** リモートブランチ（refs/heads/* -> コミットハッシュ） */
   branches: Record<string, string>;
+  /** リモートタグ（refs/tags/* -> コミットハッシュ） */
+  tags: Record<string, string>;
   /** リモート側のコミットオブジェクトストア */
   commits: Record<string, GitCommit>;
   /** リモート上のPull Request一覧 */
@@ -99,6 +114,8 @@ export interface GitRepoState {
   branches: Record<string, string>;
   /** リモート追跡ブランチ（refs/remotes/origin/* -> コミットハッシュ） */
   remoteTracking: Record<string, string>;
+  /** ローカルタグ（refs/tags/* -> コミットハッシュ） */
+  tags: Record<string, string>;
   /** ローカルのコミットオブジェクトストア */
   commits: Record<string, GitCommit>;
   /** ステージングエリア（インデックス）のスナップショット */
@@ -107,12 +124,18 @@ export interface GitRepoState {
   workingDir: Record<string, string>;
   /** コンフリクト発生中などのマージ状態 */
   mergeState: GitMergeState | null;
+  /** git stash スタック（先頭 index=0 が最新 stash@{0}） */
+  stashes: GitStashEntry[];
   /** リモートリポジトリ（origin） */
   remote: GitRemoteState;
   /** 決定論的ハッシュ生成・時刻採番用の連番カウンタ */
   historyCounter: number;
   /** コンフリクトを経験した回数（ステージ判定用） */
   conflictsEncountered: number;
+  /** 削除済みブランチ名履歴（Stage 2-3 判定用） */
+  deletedBranches: string[];
+  /** stash を使った回数（Stage 3-3 判定用） */
+  stashUsedCount: number;
 }
 
 /** ファイルの変更ステータス種別 */
@@ -192,10 +215,14 @@ export interface CommandExecutionResult {
     | 'log'
     | 'restore'
     | 'reset'
+    | 'stash'
+    | 'tag'
+    | 'cherry-pick'
     | 'other';
-  /** 追加メタ情報（Push先ブランチ名など） */
+  /** 追加メタ情報（Push先ブランチ名・タグ名など） */
   meta?: {
     branch?: string;
+    tag?: string;
     commitHash?: string;
     hadConflict?: boolean;
   };

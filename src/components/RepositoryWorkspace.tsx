@@ -42,6 +42,8 @@ interface RepositoryWorkspaceProps {
     headBranch: string;
   }) => { ok: boolean; error?: string; prNumber?: number };
   onMergePr: (prNumber: number) => { ok: boolean; error?: string };
+  onClosePr?: (prNumber: number) => { ok: boolean; error?: string };
+  onReopenPr?: (prNumber: number) => { ok: boolean; error?: string };
   onRequestChanges: (prNumber: number, comment: string) => { ok: boolean; error?: string };
   onCommentPr: (prNumber: number, comment: string) => { ok: boolean; error?: string };
   /** 上部に差し込むミッション進捗・ヒント用スロット */
@@ -68,6 +70,8 @@ export function RepositoryWorkspace({
   onSwitchBranch,
   onCreatePr,
   onMergePr,
+  onClosePr,
+  onReopenPr,
   onRequestChanges,
   onCommentPr,
   missionBanner,
@@ -216,6 +220,8 @@ export function RepositoryWorkspace({
               onSelectPr={onSelectPr}
               onCreatePr={onCreatePr}
               onMergePr={onMergePr}
+              onClosePr={onClosePr}
+              onReopenPr={onReopenPr}
               onRequestChanges={onRequestChanges}
               onCommentPr={onCommentPr}
             />
