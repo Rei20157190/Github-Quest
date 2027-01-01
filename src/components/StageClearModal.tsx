@@ -1,26 +1,32 @@
-import { ArrowRight, Award, Map, Star, Trophy, X } from 'lucide-react';
-import type { RankInfo } from '../game/progression.ts';
+import { ArrowRight, Award, Map, Star, Terminal, Trophy, X } from 'lucide-react';
+import type { AchievementStatus, RankInfo } from '../game/progression.ts';
 import type { StageDefinition } from '../game/stages.ts';
 
 interface StageClearModalProps {
   stage: StageDefinition;
+  nextStageCode?: string;
   stars: 1 | 2 | 3;
   xpGainedNow: number;
+  commandsCount: number;
   totalXp: number;
   rank: RankInfo;
+  newlyUnlockedAchievements: AchievementStatus[];
   hasNextStage: boolean;
   onNextStage: () => void;
   onBackToMap: () => void;
   onClose: () => void;
 }
 
-/** ステージクリア時のリザルトモーダル（★評価・獲得XP・ランクアップ表示） */
+/** ステージクリア時のリザルトモーダル（★評価・獲得XP・コマンド数・新規実績解除表示） */
 export function StageClearModal({
   stage,
+  nextStageCode,
   stars,
   xpGainedNow,
+  commandsCount,
   totalXp,
   rank,
+  newlyUnlockedAchievements,
   hasNextStage,
   onNextStage,
   onBackToMap,
@@ -33,7 +39,7 @@ export function StageClearModal({
       aria-labelledby="stage-clear-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
     >
-      <div className="relative w-full max-w-md rounded-xl border border-[#3fb950]/50 bg-[#161b22] p-6 shadow-2xl animate-modal-pop">
+      <div className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-[#3fb950]/50 bg-[#161b22] p-6 shadow-2xl animate-modal-pop">
         <button
           type="button"
           onClick={onClose}
@@ -50,7 +56,7 @@ export function StageClearModal({
 
           <div>
             <div className="font-mono text-xs font-bold text-[#3fb950]">
-              STAGE {stage.number} CLEAR!
+              STAGE {stage.code} CLEAR!
             </div>
             <h2 id="stage-clear-title" className="mt-0.5 text-xl font-bold text-[#e6edf3]">
               {stage.title}
@@ -76,7 +82,7 @@ export function StageClearModal({
               : 'クリア達成！次はヒントなしで ★★★ を目指してみましょう。'}
           </p>
 
-          {/* XP・ランクカード */}
+          {/* XP・ランク・実行コマンド数カード */}
           <div className="rounded-lg border border-[#30363d] bg-[#0d1117] p-3.5 text-left space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 text-[#8b949e]">
@@ -93,6 +99,13 @@ export function StageClearModal({
                 {xpGainedNow > 0 ? `+${xpGainedNow} XP` : '獲得済み'}（累計 {totalXp} XP）
               </span>
             </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 text-[#8b949e]">
+                <Terminal className="h-3.5 w-3.5 text-[#3fb950]" />
+                実行コマンド数
+              </span>
+              <span className="font-mono text-[#e6edf3]">{commandsCount} 回</span>
+            </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#21262d]">
               <div
                 className="h-full rounded-full bg-[#3fb950] transition-all duration-300"
@@ -100,6 +113,21 @@ export function StageClearModal({
               />
             </div>
           </div>
+
+          {/* 新規実績解除バナー */}
+          {newlyUnlockedAchievements.length > 0 && (
+            <div className="rounded-lg border border-[#e3b341]/50 bg-[#d29922]/15 p-3 text-left space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#f2cc60]">
+                <Trophy className="h-3.5 w-3.5" />
+                実績バッジを解除しました！
+              </div>
+              {newlyUnlockedAchievements.map((a) => (
+                <div key={a.id} className="text-xs text-[#e6edf3]">
+                  <strong>{a.title}</strong> — <span className="text-[#c9d1d9]">{a.description}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* 学びの振り返り */}
           <p className="rounded-lg border border-[#21262d] bg-[#0d1117]/60 p-3 text-left text-xs leading-relaxed text-[#c9d1d9]">
@@ -123,7 +151,7 @@ export function StageClearModal({
                 onClick={onNextStage}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#238636] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2ea043] transition-colors"
               >
-                <span>次のステージへ</span>
+                <span>{nextStageCode ? `STAGE ${nextStageCode} へ` : '次のステージへ'}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             )}

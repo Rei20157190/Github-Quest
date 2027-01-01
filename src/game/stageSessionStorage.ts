@@ -6,6 +6,7 @@ export interface SavedStageSessionMeta {
   runtime: StageRuntimeFlags;
   hintsUsed: number;
   revealedHints: number;
+  commandsCount?: number;
 }
 
 /** ステージごとのランタイム状態（Bot発火済フラグ・ヒント使用数）を保存する */
@@ -29,6 +30,7 @@ export function loadStageSessionMeta(stageId: string): SavedStageSessionMeta | n
       runtime: parsed.runtime ?? {},
       hintsUsed: typeof parsed.hintsUsed === 'number' ? parsed.hintsUsed : 0,
       revealedHints: typeof parsed.revealedHints === 'number' ? parsed.revealedHints : 0,
+      commandsCount: typeof parsed.commandsCount === 'number' ? parsed.commandsCount : 0,
     };
   } catch {
     return null;

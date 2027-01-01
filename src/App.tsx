@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Award, GitBranch, Star } from 'lucide-react';
+import { ArrowLeft, Award, BookOpen, GitBranch, Star } from 'lucide-react';
 import { CampaignMap } from './components/CampaignMap.tsx';
+import { CommandGuideModal } from './components/CommandGuideModal.tsx';
 import { MissionPanel } from './components/MissionPanel.tsx';
 import {
   RepositoryWorkspace,
@@ -18,6 +19,7 @@ import {
   loadProgress,
   recordStageClear,
   saveProgress,
+  type AchievementStatus,
   type PlayerProgress,
 } from './game/progression.ts';
 import { ROLE_META } from './game/roles.ts';
@@ -38,12 +40,14 @@ import {
   addPullRequestReview,
   clearAllRepoStatesFromStorage,
   clearRepoStateFromStorage,
+  closePullRequest,
   createPullRequest,
   deleteWorkingFile,
   executeCommand,
   getCurrentBranch,
   loadRepoStateFromStorage,
   mergePullRequest,
+  reopenPullRequest,
   saveRepoStateToStorage,
   writeWorkingFile,
   type GitRepoState,
@@ -55,6 +59,7 @@ interface ActiveStageSession {
   runtime: StageRuntimeFlags;
   hintsUsed: number;
   revealedHints: number;
+  commandsCount: number;
   clearedInSession: boolean;
 }
 
@@ -62,6 +67,8 @@ interface ClearModalInfo {
   stage: StageDefinition;
   stars: 1 | 2 | 3;
   xpGainedNow: number;
+  commandsCount: number;
+  newlyUnlockedAchievements: AchievementStatus[];
 }
 
 /** ステージ起動時の初期ターミナルメッセージを構築する */
@@ -72,7 +79,7 @@ function buildStageWelcomeEntries(stage: StageDefinition): TerminalEntry[] {
       id: `welcome-${stage.id}`,
       lines: [
         {
-          text: `=== STAGE ${stage.number}: ${stage.title} (${roleInfo.label}) ===`,
+          text: `=== STAGE ${stage.code}: ${stage.title} (${roleInfo.label}) ===`,
           tone: 'info',
         },
         {
@@ -86,7 +93,7 @@ function buildStageWelcomeEntries(stage: StageDefinition): TerminalEntry[] {
 
 /**
  * GitRole Quest メインアプリケーション。
- * キャンペーンマップと5ステージのGitHub風実践ワークスペース・Botイベント・進捗永続化を統合する。
+ * 全5ワールド（15ステージ）・GitHub風ワークスペース・Botイベント・実績・コマンド図鑑を統合する。
  */
 export default function App() {
   const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
@@ -97,6 +104,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [isBotBusy, setIsBotBusy] = useState(false);
   const [clearModal, setClearModal] = useState<ClearModalInfo | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const botTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef(0);
@@ -142,7 +150,10 @@ export default function App() {
   const appendTerminalEntry = useCallback((entry: Omit<TerminalEntry, 'id'>) => {
     setTerminalEntries((prev) => [
       ...prev,
-      { ...entry, id: `term-${Date.now()}-${prev.length}-${Math.random().toString(36).slice(2, 6)}` },
+      {
+        ...entry,
+        id: `term-${Date.now()}-${prev.length}-${Math.random().toString(36).slice(2, 6)}`,
+      },
     ]);
   }, []);
 
@@ -154,10 +165,16 @@ export default function App() {
       nextRuntime: StageRuntimeFlags,
       hintsUsed: number,
       revealedHints: number,
+      commandsCount: number,
       alreadyClearedInSession: boolean,
     ) => {
       saveRepoStateToStorage(stage.id, nextRepo);
-      saveStageSessionMeta(stage.id, { runtime: nextRuntime, hintsUsed, revealedHints });
+      saveStageSessionMeta(stage.id, {
+        runtime: nextRuntime,
+        hintsUsed,
+        revealedHints,
+        commandsCount,
+      });
 
       const evalResult = stage.evaluate(nextRepo, nextRuntime);
       const shouldTriggerClear = evalResult.isCleared && !alreadyClearedInSession;
@@ -168,13 +185,20 @@ export default function App() {
         runtime: nextRuntime,
         hintsUsed,
         revealedHints,
+        commandsCount,
         clearedInSession: alreadyClearedInSession || evalResult.isCleared,
       };
       sessionRef.current = nextSession;
       setSession(nextSession);
 
       if (shouldTriggerClear) {
-        const outcome = recordStageClear(progressRef.current, stage.id, stage.xpReward, hintsUsed);
+        const outcome = recordStageClear(
+          progressRef.current,
+          stage.id,
+          stage.xpReward,
+          hintsUsed,
+          commandsCount,
+        );
         progressRef.current = outcome.next;
         saveProgress(outcome.next);
         setProgress(outcome.next);
@@ -182,6 +206,8 @@ export default function App() {
           stage,
           stars: outcome.stars,
           xpGainedNow: outcome.xpGainedNow,
+          commandsCount,
+          newlyUnlockedAchievements: outcome.newlyUnlockedAchievements,
         });
       }
     },
@@ -207,6 +233,7 @@ export default function App() {
           botResult.runtime,
           current.hintsUsed,
           current.revealedHints,
+          current.commandsCount,
           current.clearedInSession,
         );
 
@@ -225,7 +252,7 @@ export default function App() {
     [cancelPendingBot, commitSessionUpdate, pushToasts, appendTerminalEntry],
   );
 
-  /** ステージ開始（保存済み進行中データがあれば復元、すでにクリア済みなら新品から再挑戦） */
+  /** ステージ開始（進行中データがあれば復元、すでにクリア済みなら新品から再挑戦） */
   const openStage = useCallback(
     (stageId: string, forceFresh = false) => {
       const stage = getStageById(stageId);
@@ -236,7 +263,6 @@ export default function App() {
       let initialRepo: GitRepoState | null = forceFresh ? null : loadRepoStateFromStorage(stageId);
       let savedMeta = forceFresh ? null : loadStageSessionMeta(stageId);
 
-      // すでにクリア済みのスナップショットだった場合は新鮮な状態から再挑戦できるようにする
       if (initialRepo && stage.evaluate(initialRepo, savedMeta?.runtime ?? {}).isCleared) {
         initialRepo = null;
         savedMeta = null;
@@ -248,21 +274,26 @@ export default function App() {
       const runtime = savedMeta?.runtime ?? {};
       const hintsUsed = savedMeta?.hintsUsed ?? 0;
       const revealedHints = savedMeta?.revealedHints ?? 0;
+      const commandsCount = savedMeta?.commandsCount ?? 0;
 
       saveRepoStateToStorage(stageId, repoState);
-      saveStageSessionMeta(stageId, { runtime, hintsUsed, revealedHints });
+      saveStageSessionMeta(stageId, { runtime, hintsUsed, revealedHints, commandsCount });
 
-      setSession({
+      const nextSession: ActiveStageSession = {
         stageId,
         repoState,
         runtime,
         hintsUsed,
         revealedHints,
+        commandsCount,
         clearedInSession: false,
-      });
+      };
+      sessionRef.current = nextSession;
+      setSession(nextSession);
       setActiveTab(stage.defaultTab);
       setSelectedPrNumber(null);
       setTerminalEntries(buildStageWelcomeEntries(stage));
+      window.scrollTo({ top: 0, behavior: 'instant' });
     },
     [cancelPendingBot],
   );
@@ -299,6 +330,7 @@ export default function App() {
       }
 
       appendTerminalEntry({ prompt, command, lines: result.lines });
+      const nextCommandsCount = session.commandsCount + 1;
 
       commitSessionUpdate(
         activeStage,
@@ -306,6 +338,7 @@ export default function App() {
         session.runtime,
         session.hintsUsed,
         session.revealedHints,
+        nextCommandsCount,
         session.clearedInSession,
       );
 
@@ -327,6 +360,7 @@ export default function App() {
         session.runtime,
         session.hintsUsed,
         session.revealedHints,
+        session.commandsCount,
         session.clearedInSession,
       );
       appendTerminalEntry({
@@ -346,6 +380,7 @@ export default function App() {
         session.runtime,
         session.hintsUsed,
         session.revealedHints,
+        session.commandsCount,
         session.clearedInSession,
       );
       appendTerminalEntry({
@@ -374,6 +409,7 @@ export default function App() {
         session.runtime,
         session.hintsUsed,
         session.revealedHints,
+        session.commandsCount,
         session.clearedInSession,
       );
       appendTerminalEntry({
@@ -405,7 +441,7 @@ export default function App() {
           pushToasts([
             {
               title: '危険なマージをブロックしました',
-              body: guard.reason ?? 'セキュリティ問題が検出されました。',
+              body: guard.reason ?? '問題が検出されました。',
               tone: 'danger',
             },
           ]);
@@ -423,6 +459,7 @@ export default function App() {
         session.runtime,
         session.hintsUsed,
         session.revealedHints,
+        session.commandsCount,
         session.clearedInSession,
       );
       appendTerminalEntry({
@@ -437,6 +474,57 @@ export default function App() {
       return { ok: true };
     },
     [session, activeStage, commitSessionUpdate, appendTerminalEntry, pushToasts],
+  );
+
+  const handleClosePr = useCallback(
+    (prNumber: number) => {
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const roleLabel = ROLE_META[activeStage.role].shortLabel;
+      const res = closePullRequest(
+        session.repoState,
+        prNumber,
+        'you',
+        roleLabel,
+        '管理者判断によりこの Pull Request をクローズしました。',
+      );
+      if (!res.ok) return { ok: false, error: res.error };
+
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      appendTerminalEntry({
+        lines: [{ text: `Pull Request #${prNumber} をクローズしました。`, tone: 'warning' }],
+      });
+      return { ok: true };
+    },
+    [session, activeStage, commitSessionUpdate, appendTerminalEntry],
+  );
+
+  const handleReopenPr = useCallback(
+    (prNumber: number) => {
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const roleLabel = ROLE_META[activeStage.role].shortLabel;
+      const res = reopenPullRequest(session.repoState, prNumber, 'you', roleLabel);
+      if (!res.ok) return { ok: false, error: res.error };
+
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      return { ok: true };
+    },
+    [session, activeStage, commitSessionUpdate],
   );
 
   const handleRequestChanges = useCallback(
@@ -456,15 +544,11 @@ export default function App() {
         session.runtime,
         session.hintsUsed,
         session.revealedHints,
+        session.commandsCount,
         session.clearedInSession,
       );
       appendTerminalEntry({
-        lines: [
-          {
-            text: `PR #${prNumber} へ Request changes を送信しました。`,
-            tone: 'warning',
-          },
-        ],
+        lines: [{ text: `PR #${prNumber} へ Request changes を送信しました。`, tone: 'warning' }],
       });
 
       if (activeStage.onPrReviewed) {
@@ -497,6 +581,7 @@ export default function App() {
         session.runtime,
         session.hintsUsed,
         session.revealedHints,
+        session.commandsCount,
         session.clearedInSession,
       );
       return { ok: true };
@@ -513,12 +598,15 @@ export default function App() {
       runtime: session.runtime,
       hintsUsed: nextHintsUsed,
       revealedHints: nextRevealed,
+      commandsCount: session.commandsCount,
     });
-    setSession({
+    const nextSession = {
       ...session,
       hintsUsed: nextHintsUsed,
       revealedHints: nextRevealed,
-    });
+    };
+    sessionRef.current = nextSession;
+    setSession(nextSession);
   }, [session, activeStage]);
 
   const handleResetStage = useCallback(() => {
@@ -529,7 +617,7 @@ export default function App() {
     pushToasts([
       {
         title: 'ステージをリセットしました',
-        body: `Stage ${activeStage.number} を初期状態に戻しました。`,
+        body: `STAGE ${activeStage.code} を初期状態に戻しました。`,
         tone: 'info',
       },
     ]);
@@ -547,11 +635,13 @@ export default function App() {
     clearProgressStorage();
     clearAllRepoStatesFromStorage();
     clearAllStageSessionMeta();
-    setProgress(createEmptyProgress());
+    const empty = createEmptyProgress();
+    progressRef.current = empty;
+    setProgress(empty);
     pushToasts([
       {
         title: 'データを初期化しました',
-        body: 'すべての進捗・XP・リポジトリ保存状態をリセットしました。',
+        body: 'すべての進捗・XP・実績・リポジトリ保存状態をリセットしました。',
         tone: 'info',
       },
     ]);
@@ -571,8 +661,8 @@ export default function App() {
     <div className="min-h-screen bg-[#0d1117] text-[#e6edf3]">
       {/* グローバル上部ヘッダー（GitHub Dark準拠 #010409） */}
       <header className="sticky top-0 z-30 border-b border-[#30363d] bg-[#010409]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
             {session && (
               <button
                 id="back-to-map-btn"
@@ -605,14 +695,23 @@ export default function App() {
             </button>
           </div>
 
-          {/* プレイヤーランク＆スター常時ステータス */}
-          <div className="flex items-center gap-3 text-xs">
+          {/* コマンド図鑑 & プレイヤーランク常時ステータス */}
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              id="header-command-guide-btn"
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#30363d] bg-[#161b22] px-2.5 py-1 text-[#79c0ff] hover:border-[#58a6ff] transition-colors"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">コマンド図鑑</span>
+            </button>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[#30363d] bg-[#161b22] px-3 py-1">
               <Award className="h-3.5 w-3.5 text-[#e3b341]" />
               <span className="font-semibold text-[#e6edf3]">
                 Lv.{rank.level} {rank.title}
               </span>
-              <span className="hidden sm:inline font-mono text-[#58a6ff]">· {totalXp} XP</span>
+              <span className="hidden md:inline font-mono text-[#58a6ff]">· {totalXp} XP</span>
             </div>
             <div className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#161b22] px-2.5 py-1 font-mono text-[#e6edf3]">
               <Star className="h-3.5 w-3.5 fill-[#e3b341] text-[#e3b341]" />
@@ -624,7 +723,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* メイン領域: キャンペーンマップ OR ステージワークスペース */}
+      {/* メイン領域: ワールド別キャンペーンマップ OR ステージワークスペース */}
       {!session || !activeStage || !activeEvaluation ? (
         <main>
           <CampaignMap
@@ -632,6 +731,7 @@ export default function App() {
             onSelectStage={(id) => openStage(id)}
             onToggleUnlockAll={handleToggleUnlockAll}
             onResetAllProgress={handleResetAllProgress}
+            onOpenCommandGuide={() => setGuideOpen(true)}
           />
         </main>
       ) : (
@@ -652,6 +752,8 @@ export default function App() {
             onSwitchBranch={handleSwitchBranch}
             onCreatePr={handleCreatePr}
             onMergePr={handleMergePr}
+            onClosePr={handleClosePr}
+            onReopenPr={handleReopenPr}
             onRequestChanges={handleRequestChanges}
             onCommentPr={handleCommentPr}
             missionBanner={
@@ -660,6 +762,7 @@ export default function App() {
                 evaluation={activeEvaluation}
                 revealedHints={session.revealedHints}
                 hintsUsed={session.hintsUsed}
+                commandsCount={session.commandsCount}
                 isBotBusy={isBotBusy}
                 onRevealNextHint={handleRevealNextHint}
                 onResetStage={handleResetStage}
@@ -673,10 +776,13 @@ export default function App() {
       {clearModal && (
         <StageClearModal
           stage={clearModal.stage}
+          nextStageCode={nextStage?.code}
           stars={clearModal.stars}
           xpGainedNow={clearModal.xpGainedNow}
+          commandsCount={clearModal.commandsCount}
           totalXp={totalXp}
           rank={rank}
+          newlyUnlockedAchievements={clearModal.newlyUnlockedAchievements}
           hasNextStage={Boolean(nextStage)}
           onNextStage={() => {
             if (nextStage) {
@@ -691,6 +797,9 @@ export default function App() {
           onClose={() => setClearModal(null)}
         />
       )}
+
+      {/* Gitコマンド図鑑モーダル */}
+      {guideOpen && <CommandGuideModal onClose={() => setGuideOpen(false)} />}
 
       {/* Botイベント通知トースト */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

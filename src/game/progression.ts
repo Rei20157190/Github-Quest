@@ -1,12 +1,14 @@
 /**
- * プレイヤーの進行状況・XP・ランク（Lv.1〜Lv.6）・★評価の計算および localStorage 永続化。
+ * プレイヤーの進行状況・XP・ランク（Lv.1〜Lv.10）・★評価・実績バッジおよび localStorage 永続化。
  */
 
-const PROGRESS_STORAGE_KEY = 'gitrole_quest_progress_v1';
+const PROGRESS_STORAGE_KEY_V2 = 'gitrole_quest_progress_v2';
+const PROGRESS_STORAGE_KEY_V1 = 'gitrole_quest_progress_v1';
 
 export interface StageClearRecord {
   stars: 1 | 2 | 3;
   xpEarned: number;
+  commandsCount?: number;
   clearedAt: number;
 }
 
@@ -24,13 +26,99 @@ export interface RankInfo {
   progressPercent: number;
 }
 
+export interface AchievementDefinition {
+  id: string;
+  title: string;
+  description: string;
+  icon: 'seed' | 'star' | 'book' | 'branch' | 'pr' | 'shield' | 'conflict' | 'crown';
+  check: (progress: PlayerProgress) => boolean;
+}
+
+export interface AchievementStatus {
+  id: string;
+  title: string;
+  description: string;
+  icon: AchievementDefinition['icon'];
+  unlocked: boolean;
+}
+
 export const RANKS: ReadonlyArray<{ level: number; title: string; minXp: number }> = [
   { level: 1, title: 'Git見習い', minXp: 0 },
-  { level: 2, title: 'コミット職人', minXp: 100 },
-  { level: 3, title: 'ブランチ使い', minXp: 250 },
-  { level: 4, title: 'PRコントリビューター', minXp: 450 },
-  { level: 5, title: 'コードガーディアン', minXp: 700 },
-  { level: 6, title: 'GitRoleマスター', minXp: 950 },
+  { level: 2, title: 'ステージング見習い', minXp: 80 },
+  { level: 3, title: 'コミット職人', minXp: 260 },
+  { level: 4, title: 'ブランチ使い', minXp: 480 },
+  { level: 5, title: 'マージマスター', minXp: 760 },
+  { level: 6, title: 'PRコントリビューター', minXp: 1100 },
+  { level: 7, title: 'スタッシュの達人', minXp: 1460 },
+  { level: 8, title: 'コードガーディアン', minXp: 1860 },
+  { level: 9, title: 'コンフリクト解決人', minXp: 2300 },
+  { level: 10, title: 'GitRoleグランドマスター', minXp: 2750 },
+];
+
+export const ACHIEVEMENTS: ReadonlyArray<AchievementDefinition> = [
+  {
+    id: 'first-commit',
+    title: 'はじめの一歩',
+    description: 'Stage 1-1 で最初のコミットを記録した',
+    icon: 'seed',
+    check: (p) => Boolean(p.clearedStages['1-1']),
+  },
+  {
+    id: 'perfect-star',
+    title: 'ノーヒント職人',
+    description: 'いずれかのステージをヒント未使用（★★★）でクリアした',
+    icon: 'star',
+    check: (p) => Object.values(p.clearedStages).some((r) => r.stars === 3),
+  },
+  {
+    id: 'world1-clear',
+    title: '履歴管理マスター',
+    description: 'World 1（1-1〜1-3）をすべてクリアした',
+    icon: 'book',
+    check: (p) => ['1-1', '1-2', '1-3'].every((id) => Boolean(p.clearedStages[id])),
+  },
+  {
+    id: 'world2-clear',
+    title: 'ブランチ戦術家',
+    description: 'World 2（2-1〜2-3）をすべてクリアした',
+    icon: 'branch',
+    check: (p) => ['2-1', '2-2', '2-3'].every((id) => Boolean(p.clearedStages[id])),
+  },
+  {
+    id: 'world3-clear',
+    title: 'PRコントリビューター',
+    description: 'World 3（3-1〜3-3）を開発者ロールで完全制覇した',
+    icon: 'pr',
+    check: (p) => ['3-1', '3-2', '3-3'].every((id) => Boolean(p.clearedStages[id])),
+  },
+  {
+    id: 'secret-guardian',
+    title: '秘密鍵ガーディアン',
+    description: 'Stage 4-2 で秘密鍵の流出を未然に阻止した',
+    icon: 'shield',
+    check: (p) => Boolean(p.clearedStages['4-2']),
+  },
+  {
+    id: 'conflict-solver',
+    title: 'コンフリクト解決人',
+    description: 'Stage 5-2 でマージコンフリクトを解消しPRマージを完遂した',
+    icon: 'conflict',
+    check: (p) => Boolean(p.clearedStages['5-2']),
+  },
+  {
+    id: 'grand-master',
+    title: '全15ステージ完全制覇',
+    description: 'World 1〜5 の全15ステージをすべてクリアした',
+    icon: 'crown',
+    check: (p) =>
+      [
+        '1-1', '1-2', '1-3',
+        '2-1', '2-2', '2-3',
+        '3-1', '3-2', '3-3',
+        '4-1', '4-2', '4-3',
+        '5-1', '5-2', '5-3',
+      ].every((id) => Boolean(p.clearedStages[id])),
+  },
 ];
 
 /** デフォルトの進行状況 */
@@ -58,7 +146,18 @@ export function getTotalStars(progress: PlayerProgress): number {
   return Object.values(progress.clearedStages).reduce((sum, rec) => sum + rec.stars, 0);
 }
 
-/** XPから現在のランク情報（Lv.1〜Lv.6）を算出する */
+/** 現在の実績解除状況一覧を返す */
+export function getAchievementStatuses(progress: PlayerProgress): AchievementStatus[] {
+  return ACHIEVEMENTS.map((def) => ({
+    id: def.id,
+    title: def.title,
+    description: def.description,
+    icon: def.icon,
+    unlocked: def.check(progress),
+  }));
+}
+
+/** XPから現在のランク情報（Lv.1〜Lv.10）を算出する */
 export function getRankInfo(xp: number): RankInfo {
   let current = RANKS[0];
   let next: (typeof RANKS)[number] | null = RANKS[1] ?? null;
@@ -104,13 +203,26 @@ export function isStageUnlocked(
   return Boolean(progress.clearedStages[prevStageId]);
 }
 
-/** ステージクリア記録を反映した新しい進行状況を返す（ベスト★とXPを保持・更新） */
+/** ステージクリア記録を反映した新しい進行状況と新規解除実績を返す */
 export function recordStageClear(
   progress: PlayerProgress,
   stageId: string,
   xpReward: number,
   hintsUsed: number,
-): { next: PlayerProgress; stars: 1 | 2 | 3; isFirstClear: boolean; xpGainedNow: number } {
+  commandsCount?: number,
+): {
+  next: PlayerProgress;
+  stars: 1 | 2 | 3;
+  isFirstClear: boolean;
+  xpGainedNow: number;
+  newlyUnlockedAchievements: AchievementStatus[];
+} {
+  const beforeUnlocked = new Set(
+    getAchievementStatuses(progress)
+      .filter((a) => a.unlocked)
+      .map((a) => a.id),
+  );
+
   const stars = calculateStars(hintsUsed);
   const existing = progress.clearedStages[stageId];
   const isFirstClear = !existing;
@@ -118,37 +230,76 @@ export function recordStageClear(
   const xpEarned = Math.max(existing?.xpEarned ?? 0, xpReward);
   const xpGainedNow = isFirstClear ? xpReward : 0;
 
-  return {
-    next: {
-      ...progress,
-      clearedStages: {
-        ...progress.clearedStages,
-        [stageId]: {
-          stars: bestStars,
-          xpEarned,
-          clearedAt: Date.now(),
-        },
+  const next: PlayerProgress = {
+    ...progress,
+    clearedStages: {
+      ...progress.clearedStages,
+      [stageId]: {
+        stars: bestStars,
+        xpEarned,
+        commandsCount,
+        clearedAt: Date.now(),
       },
     },
+  };
+
+  const newlyUnlockedAchievements = getAchievementStatuses(next).filter(
+    (a) => a.unlocked && !beforeUnlocked.has(a.id),
+  );
+
+  return {
+    next,
     stars,
     isFirstClear,
     xpGainedNow,
+    newlyUnlockedAchievements,
   };
 }
 
-/** localStorage から進行状況を読み込む */
+/** 旧5ステージ版（v1）の保存データがあれば新15ステージIDへ安全に引き継ぐ */
+function migrateV1Progress(rawV1: string): PlayerProgress {
+  const parsed = JSON.parse(rawV1) as Partial<PlayerProgress>;
+  const legacyMap: Record<string, string> = {
+    'stage-1': '1-1',
+    'stage-2': '2-1',
+    'stage-3': '3-2',
+    'stage-4': '4-2',
+    'stage-5': '5-2',
+  };
+  const clearedStages: Record<string, StageClearRecord> = {};
+  for (const [oldId, rec] of Object.entries(parsed.clearedStages ?? {})) {
+    const mapped = legacyMap[oldId];
+    if (mapped) {
+      clearedStages[mapped] = rec;
+    }
+  }
+  return {
+    clearedStages,
+    unlockAll: Boolean(parsed.unlockAll),
+  };
+}
+
+/** localStorage から進行状況を読み込む（v1 からの自動マイグレーション対応） */
 export function loadProgress(): PlayerProgress {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
       return createEmptyProgress();
     }
-    const raw = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
-    if (!raw) return createEmptyProgress();
-    const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
-    return {
-      clearedStages: parsed.clearedStages ?? {},
-      unlockAll: Boolean(parsed.unlockAll),
-    };
+    const rawV2 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V2);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<PlayerProgress>;
+      return {
+        clearedStages: parsed.clearedStages ?? {},
+        unlockAll: Boolean(parsed.unlockAll),
+      };
+    }
+    const rawV1 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V1);
+    if (rawV1) {
+      const migrated = migrateV1Progress(rawV1);
+      saveProgress(migrated);
+      return migrated;
+    }
+    return createEmptyProgress();
   } catch {
     return createEmptyProgress();
   }
@@ -158,7 +309,7 @@ export function loadProgress(): PlayerProgress {
 export function saveProgress(progress: PlayerProgress): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(progress));
+    window.localStorage.setItem(PROGRESS_STORAGE_KEY_V2, JSON.stringify(progress));
   } catch {
     // 無視
   }
@@ -168,7 +319,8 @@ export function saveProgress(progress: PlayerProgress): void {
 export function clearProgressStorage(): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.removeItem(PROGRESS_STORAGE_KEY);
+    window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V2);
+    window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V1);
   } catch {
     // 無視
   }

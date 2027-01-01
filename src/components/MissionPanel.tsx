@@ -15,6 +15,7 @@ interface MissionPanelProps {
   evaluation: StageEvaluation;
   revealedHints: number;
   hintsUsed: number;
+  commandsCount: number;
   isBotBusy: boolean;
   onRevealNextHint: () => void;
   onResetStage: () => void;
@@ -44,6 +45,7 @@ export function MissionPanel({
   evaluation,
   revealedHints,
   hintsUsed,
+  commandsCount,
   isBotBusy,
   onRevealNextHint,
   onResetStage,
@@ -71,13 +73,21 @@ export function MissionPanel({
             <ChevronDown className="h-4 w-4 shrink-0 text-[#8b949e]" />
           )}
           <span className="font-mono text-xs font-bold text-[#58a6ff]">
-            STAGE {stage.number}
+            STAGE {stage.code}
           </span>
+          {stage.isBoss && (
+            <span className="rounded border border-[#f0883e]/50 bg-[#f0883e]/15 px-1.5 py-0.2 text-[10px] font-bold text-[#f0883e]">
+              BOSS
+            </span>
+          )}
           <span className="truncate text-xs sm:text-sm font-bold text-[#e6edf3]">
             {stage.title}
           </span>
           <span className="shrink-0 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.2 font-mono text-[11px] text-[#3fb950]">
             {doneCount} / {totalCount}
+          </span>
+          <span className="hidden md:inline shrink-0 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.2 font-mono text-[10px] text-[#8b949e]">
+            コマンド {commandsCount}回
           </span>
         </button>
 
