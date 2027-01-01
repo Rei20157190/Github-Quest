@@ -178,7 +178,7 @@ export function TerminalPanel({
   };
 
   return (
-    <div className="flex h-full min-h-[400px] flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#010409]">
+    <div className="flex h-full min-h-[360px] flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#010409]">
       {/* ターミナルヘッダー */}
       <div className="flex items-center justify-between gap-2 border-b border-[#30363d] bg-[#161b22] px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">

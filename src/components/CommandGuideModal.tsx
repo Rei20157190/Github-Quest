@@ -16,6 +16,7 @@ interface GuideCommand {
   summary: string;
   example: string;
   tip?: string;
+  keywords?: string[];
 }
 
 interface GuideCategory {
@@ -34,28 +35,33 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         summary: '現在のブランチ・変更ファイル・ステージ状況・無視ファイル・コンフリクトを確認します。',
         example: 'git status',
         tip: '迷ったらまず git status！すべての操作の起点です。',
+        keywords: ['状態', '確認', 'チェック'],
       },
       {
         command: 'git add <ファイル | .>',
         summary: '変更をステージングエリアへ載せます。.gitignore 対象は自動で除外されます。',
         example: 'git add README.md',
+        keywords: ['ステージ', '追加', '登録'],
       },
       {
         command: 'git commit -m "メッセージ" / -am "メッセージ"',
         summary: 'ステージ済みの変更を記録します。-am を付けると追跡済みファイルの add + commit を一括実行します。',
         example: 'git commit -m "feat: ログイン機能を追加"',
         tip: '「1コミット＝1目的」に分けるとレビューや巻き戻しが楽になります。',
+        keywords: ['記録', '保存', '履歴'],
       },
       {
         command: 'git mv <元> <先> / git rm [--cached] <ファイル>',
         summary: 'ファイルの移動・リネーム（mv）や削除（rm）をステージング付きで行います。--cached なら作業ファイルは残して追跡だけ外せます。',
         example: 'git rm --cached debug.log',
+        keywords: ['移動', '改名', 'リネーム', '削除', '消す', '追跡解除'],
       },
       {
         command: '.gitignore',
         summary: 'ログファイル（*.log）や秘密環境変数（.env）などをGitの追跡対象から自動除外するルールファイルです。',
         example: '*.log / .env / dist/',
         tip: 'すでに追跡済みのファイルは git rm --cached で一度追跡を外してから .gitignore を効かせます。',
+        keywords: ['無視', '除外', 'ログ', '秘密', '環境変数'],
       },
     ],
   },
@@ -67,27 +73,32 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         command: 'git switch -c <ブランチ名> / git switch <ブランチ名>',
         summary: '新しいブランチの作成＆切り替え（-c）や既存ブランチへの移動を行います。',
         example: 'git switch -c feature/greeting',
+        keywords: ['ブランチ作成', '切り替え', 'checkout'],
       },
       {
         command: 'git merge <ブランチ名> / git merge --abort',
         summary: '指定ブランチを現在ブランチへ統合します。コンフリクト中に --abort するとマージ開始前へ安全に戻せます。',
         example: 'git merge feature/greeting',
+        keywords: ['統合', '合流', '戻す', '中止', 'キャンセル', '競合', 'コンフリクト'],
       },
       {
         command: 'git rebase <ベースブランチ>',
         summary: '自分のブランチのコミット群を最新ベースの先端へ直線状に付け替えます（履歴を綺麗に保つ上級技）。',
         example: 'git rebase main',
         tip: 'すでに共有・公開した main ブランチには使わず、自分の作業ブランチ整理に使います。',
+        keywords: ['付け替え', '一直線', '整理', '履歴整理'],
       },
       {
         command: 'git cherry-pick <コミットハッシュ>',
         summary: '別ブランチの特定の1コミットだけを現在のブランチへピンポイントで取り込みます。',
         example: 'git cherry-pick a1b2c3d',
+        keywords: ['移植', 'バックポート', 'ピンポイント', '取り込む'],
       },
       {
         command: 'git branch [-a | -d <ブランチ名>]',
         summary: 'ブランチ一覧を表示します。-d でマージ済みの不要ブランチを綺麗に削除できます。',
         example: 'git branch -d hotfix/tax-rate',
+        keywords: ['削除', '一覧', '片付け', '消す'],
       },
     ],
   },
@@ -99,32 +110,38 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         command: 'git commit --amend -m "新しいメッセージ"',
         summary: '直前のコミットのメッセージ誤字やステージ忘れを修正して作り直します。',
         example: 'git commit --amend -m "feat: タイトル修正"',
+        keywords: ['修正', '誤字', 'やり直し', '書き換え', '上書き'],
       },
       {
         command: 'git restore <ファイル> / git restore --staged <ファイル>',
-        summary: '未ステージの変更を破棄（restore）、または git add 済みのステージングだけを取り消し（--staged）ます。',
+        summary: '未ステージの変更を元に戻す（restore）、または git add 済みのステージングだけを解除（--staged）します。',
         example: 'git restore --staged secret.txt',
+        keywords: ['戻す', '元に戻す', '取り消し', 'キャンセル', '解除', 'やり直し', 'undo'],
       },
       {
         command: 'git reset --soft / --mixed / --hard <参照>',
         summary: 'HEADを指定コミット（例: HEAD~1）へ戻します。--soft は変更をステージに残し、--hard は作業ファイルごと巻き戻します。',
         example: 'git reset --soft HEAD~1',
         tip: '誤って --hard しても git reflog に元のハッシュが残っていれば救出可能です！',
+        keywords: ['戻す', '巻き戻す', 'やり直し', '取り消し', '元に戻す', 'undo'],
       },
       {
         command: 'git revert <コミット>',
-        summary: '過去のコミットを打ち消す「新しいコミット」を作ります。Push済みブランチでも安全に取り消せます。',
+        summary: '過去のコミットを打ち消す「新しいコミット」を作ります。Push済みブランチでも安全に元へ戻せます。',
         example: 'git revert HEAD',
+        keywords: ['戻す', '打ち消し', 'ロールバック', '障害復旧', '取り消し', 'undo'],
       },
       {
         command: 'git reflog',
-        summary: 'HEADが過去に移動した全履歴（HEAD@{0}, HEAD@{1}...）を表示します。reset で消したコミットの救出に使います。',
+        summary: 'HEADが過去に移動した全履歴（HEAD@{0}, HEAD@{1}...）を表示します。reset で消したコミットの救出・復元に使います。',
         example: 'git reflog',
+        keywords: ['救出', '復元', '戻す', '消えた', '復活', 'レスキュー'],
       },
       {
         command: 'git stash / git stash list / git stash pop',
-        summary: 'コミット前の作業途中ファイルを一時退避（stash）し、別作業後に復元（pop）します。',
+        summary: 'コミット前の作業途中ファイルを一時退避（stash）し、別作業後に元へ戻す・復元（pop）します。',
         example: 'git stash pop',
+        keywords: ['退避', '一時保存', '復元', '戻す'],
       },
     ],
   },
@@ -136,22 +153,26 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         command: 'git diff [--staged | refA refB]',
         summary: '未ステージ差分・ステージ済み差分・任意の2コミット間の差分を確認します。',
         example: 'git diff main feature/auth',
+        keywords: ['比較', '変更確認', '差分'],
       },
       {
         command: 'git log [--oneline] [--graph] [--all] [--stat]',
         summary: 'コミット履歴を表示します。--stat を付けると各コミットの変更ファイル一覧も確認できます。',
         example: 'git log --oneline --graph --all',
+        keywords: ['履歴', 'グラフ', '一覧'],
       },
       {
         command: 'git show <コミット | タグ>',
         summary: '指定コミットのメッセージ・作成者・変更差分（Unified Diff）を詳細表示します。',
         example: 'git show HEAD',
+        keywords: ['詳細', '中身', '調査'],
       },
       {
         command: 'git blame <ファイル名>',
         summary: 'ファイルの「各行を誰が・どのコミットで最後に変更したか」を1行ずつ調査します。',
         example: 'git blame src/tax.ts',
         tip: 'バグ混入の原因箇所や担当者を特定する現場必須の調査コマンドです。',
+        keywords: ['犯人探し', '原因調査', 'バグ', '作成者'],
       },
     ],
   },
@@ -163,21 +184,25 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         command: 'git push -u origin <ブランチ名> [--force]',
         summary: 'ローカルブランチをリモート（origin）へ送信します。rebase後の更新には --force が必要な場合があります。',
         example: 'git push -u origin feature/api-path',
+        keywords: ['送信', 'アップロード', '公開', '強制'],
       },
       {
         command: 'git fetch [origin]',
         summary: 'リモートの最新コミット情報だけをローカルへ取得します（作業ファイルは変更しない）。',
         example: 'git fetch origin',
+        keywords: ['取得', '同期', '確認'],
       },
       {
         command: 'git pull origin <ブランチ名>',
         summary: 'リモートの最新変更を取得して現在ブランチへ統合します。競合時はエディタで解消してコミットします。',
         example: 'git pull origin main',
+        keywords: ['同期', '取り込む', '最新化', 'コンフリクト', '競合'],
       },
       {
         command: 'git tag <タグ名> / git push origin <タグ名>',
         summary: 'リリースバージョンの目印（タグ）を付与し、リモートへ公開します。--tags で全タグ一括Pushも可能です。',
         example: 'git tag v2.0.0 && git push origin v2.0.0',
+        keywords: ['リリース', '出荷', 'バージョン', '公開'],
       },
     ],
   },
@@ -189,17 +214,20 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         command: '開発者ロール（PRを送る側）',
         summary: 'main への直接マージ権限はありません。作業ブランチを Push して PR を作り、差し戻しがあれば同じブランチに追加コミット＆再 Push します。',
         example: '編集 → add → commit → push → PR作成 → 指摘修正 → 再push',
+        keywords: ['開発者', '権限', '差し戻し'],
       },
       {
         command: '管理者ロール（レビューで守る側）',
         summary: '必ず Files changed タブで行番号付き差分を確認し、秘密鍵の直書き・XSS（innerHTML）・計算バグ・重要ファイル削除を見抜きます。',
         example: '安全なら Merge / 修正可能なら Request changes / 不要なら Close PR',
         tip: 'マージ方式は通常の Merge commit と 1コミットへまとめる Squash and merge を選べます。',
+        keywords: ['管理者', 'レビュー', '秘密鍵', 'セキュリティ', 'XSS', 'Squash'],
       },
       {
         command: 'コンフリクト解消手順',
         summary: '<<<<<<< HEAD / ======= / >>>>>>> origin/main をエディタ（またはクイック解消ボタン）で解消し、保存→add→commit で完了します。',
         example: 'git pull origin main → エディタで解消＆保存 → git add → git commit',
+        keywords: ['競合', '衝突', 'マーカー', '解消'],
       },
     ],
   },
@@ -224,7 +252,7 @@ export function CommandGuideModal({ onClose }: CommandGuideModalProps) {
     const hits: Array<GuideCommand & { categoryLabel: string }> = [];
     for (const cat of GUIDE_CATEGORIES) {
       for (const entry of cat.entries) {
-        const haystack = `${entry.command} ${entry.summary} ${entry.example} ${entry.tip ?? ''} ${cat.label}`.toLowerCase();
+        const haystack = `${entry.command} ${entry.summary} ${entry.example} ${entry.tip ?? ''} ${(entry.keywords ?? []).join(' ')} ${cat.label}`.toLowerCase();
         if (haystack.includes(trimmedQuery)) {
           hits.push({ ...entry, categoryLabel: cat.label });
         }

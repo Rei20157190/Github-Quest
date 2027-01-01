@@ -7,13 +7,20 @@ interface RichInlineTextProps {
 /**
  * テキスト内のインラインコード（`...`）および強調（**...**）を
  * GitHubダークテーマ準拠のスタイル要素へ安全に変換して描画するコンポーネント。
+ * **`code`** のようなネスト記法にも対応する。
  */
 export function RichInlineText({ text }: RichInlineTextProps) {
-  // バッククォートまたは **強調** のトークンへ分割する
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
   const parts = text.split(pattern);
 
   const nodes: ReactNode[] = parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[#e6edf3]">
+          <RichInlineText text={part.slice(2, -2)} />
+        </strong>
+      );
+    }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
         <code
@@ -22,13 +29,6 @@ export function RichInlineText({ text }: RichInlineTextProps) {
         >
           {part.slice(1, -1)}
         </code>
-      );
-    }
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold text-[#e6edf3]">
-          {part.slice(2, -2)}
-        </strong>
       );
     }
     return <span key={idx}>{part}</span>;

@@ -261,7 +261,7 @@ export function RepositoryWorkspace({
             mobilePane === 'terminal' ? 'block' : 'hidden xl:block'
           }`}
         >
-          <div className="xl:h-[calc(100vh-7.5rem)] xl:min-h-[420px] xl:max-h-[660px]">
+          <div className="xl:h-[calc(100vh-17rem)] xl:min-h-[380px] xl:max-h-[620px]">
             <TerminalPanel
               repoState={repoState}
               entries={terminalEntries}

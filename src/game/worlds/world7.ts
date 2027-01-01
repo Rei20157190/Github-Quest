@@ -464,7 +464,7 @@ const STAGE_7_4: StageDefinition = {
         },
       ],
       terminalLines: [
-        { text: '📢 [チーム通知] teammate-ken が origin/main の app.ts を更新しました！`git pull origin main` を実行してください。', tone: 'warning' },
+        { text: '📢 [チーム通知] teammate-ken が origin/main の app.ts を更新しました！"git pull origin main" を実行してください。', tone: 'warning' },
       ],
     };
   },

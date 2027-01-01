@@ -213,7 +213,7 @@ const STAGE_5_2: StageDefinition = {
       ],
       terminalLines: [
         { text: '📢 [チーム通知] teammate-ken が origin/main の release.ts を更新しました！', tone: 'warning' },
-        { text: '💡 `git pull origin main` を実行してください（コンフリクトが発生します）。', tone: 'info' },
+        { text: '💡 "git pull origin main" を実行してください（コンフリクトが発生します）。', tone: 'info' },
       ],
     };
   },
@@ -471,7 +471,7 @@ const STAGE_5_4: StageDefinition = {
         },
       ],
       terminalLines: [
-        { text: '📢 [チーム通知] teammate-ken が origin/main の version.ts を更新しました！`git pull origin main` で同期しましょう。', tone: 'warning' },
+        { text: '📢 [チーム通知] teammate-ken が origin/main の version.ts を更新しました！"git pull origin main" で同期しましょう。', tone: 'warning' },
       ],
     };
   },
