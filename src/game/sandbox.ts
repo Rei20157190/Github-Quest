@@ -5,13 +5,203 @@ import {
   createPullRequest,
   getCurrentBranch,
   getWorkingTreeStatus,
+  gitAdd,
+  gitCommit,
+  gitPush,
+  gitSwitch,
+  gitTag,
+  writeWorkingFile,
   type GitRepoState,
 } from '../git/index.ts';
 
 export const SANDBOX_STORAGE_KEY = 'sandbox-playground';
 
-/** フリー演習サンドボックス用の初期リポジトリを作成する */
-export function createSandboxInitialState(): GitRepoState {
+export type SandboxPresetId = 'standard' | 'conflict' | 'bisect' | 'rebase';
+
+export interface SandboxPresetMeta {
+  id: SandboxPresetId;
+  label: string;
+  description: string;
+  welcomeHint: string;
+}
+
+export const SANDBOX_PRESETS: SandboxPresetMeta[] = [
+  {
+    id: 'standard',
+    label: '標準プレイグラウンド',
+    description: '基本ファイル構成。ブランチ・PR・stash・tag・.gitignore を自由に試せます。',
+    welcomeHint:
+      '全Gitコマンド（bisect / rebase / clean / grep / revert / reflog / stash / tag 等）と役割切替・PRレビューを自由に試せます。',
+  },
+  {
+    id: 'conflict',
+    label: 'コンフリクト演習用',
+    description:
+      'feature/my-edit と origin/main が同じ行を変更済み。すぐ git pull origin main で競合解消を練習できます。',
+    welcomeHint:
+      'プリセット「コンフリクト演習用」を読み込みました！ターミナルで "git pull origin main" を実行すると src/app.ts で競合が発生します。',
+  },
+  {
+    id: 'bisect',
+    label: 'Bisect バグ探索用',
+    description:
+      'v1.0.0〜HEAD 間の6コミットにバグが潜入済み。git bisect start HEAD v1.0.0 で即座に二分探索を試せます。',
+    welcomeHint:
+      'プリセット「Bisect バグ探索用」を読み込みました！src/discount.ts にバグがあります。"git bisect start HEAD v1.0.0" で原因コミットを二分探索してみましょう。',
+  },
+  {
+    id: 'rebase',
+    label: 'Rebase・Squash 整理用',
+    description:
+      'main が進んだ状態の feature/clean-history（WIP 3コミット）。git rebase main や git merge --squash を練習できます。',
+    welcomeHint:
+      'プリセット「Rebase・Squash 整理用」を読み込みました！"git rebase main" で一直線化するか、main へ戻って "git merge --squash feature/clean-history" を試してみましょう。',
+  },
+];
+
+export function getSandboxPresetMeta(presetId: SandboxPresetId): SandboxPresetMeta {
+  return SANDBOX_PRESETS.find((p) => p.id === presetId) ?? SANDBOX_PRESETS[0];
+}
+
+/** プリセットに応じたサンドボックス初期リポジトリを作成する */
+export function createSandboxPresetState(preset: SandboxPresetId = 'standard'): GitRepoState {
+  if (preset === 'conflict') {
+    let state = createInitialRepo({
+      owner: 'gitrole-lab',
+      repoName: 'sandbox-conflict',
+      initialMessage: 'chore: コンフリクト演習用リポジトリ初期化',
+      author: 'gitrole-bot',
+      files: {
+        'README.md': '# Conflict Sandbox\n\n`git pull origin main` でコンフリクト解消を反復練習できます。\n',
+        'src/app.ts':
+          'export const BANNER_TITLE = "GitRole Portal";\nexport const MAX_ITEMS = 20;\n',
+      },
+    });
+    state = gitSwitch(state, 'feature/my-edit', true).state;
+    state = writeWorkingFile(
+      state,
+      'src/app.ts',
+      'export const BANNER_TITLE = "GitRole Portal Pro (Dark)";\nexport const MAX_ITEMS = 20;\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'feat: バナータイトルをPro版へ変更', 'you').state;
+    state = commitDirectlyToRemote(state, {
+      branch: 'main',
+      message: 'chore: バナータイトルを v2 Release 表記へ更新',
+      author: 'teammate-bot',
+      patchFiles: {
+        'src/app.ts':
+          'export const BANNER_TITLE = "GitRole Portal v2 (Release)";\nexport const MAX_ITEMS = 20;\n',
+      },
+    }).state;
+    return state;
+  }
+
+  if (preset === 'bisect') {
+    let state = createInitialRepo({
+      owner: 'gitrole-lab',
+      repoName: 'sandbox-bisect',
+      initialMessage: 'feat: 割引計算の初期実装（正常）',
+      author: 'gitrole-bot',
+      files: {
+        'README.md':
+          '# Bisect Sandbox\n\nv1.0.0 では正常だった割引計算（10% OFF）が最新 HEAD では壊れています。\n`git bisect start HEAD v1.0.0` で原因コミットを特定しましょう。\n',
+        'src/discount.ts':
+          '// 10% 割引（price * 0.9 が正常）\nexport function applyDiscount(price: number): number {\n  return Math.round(price * 0.9);\n}\n',
+      },
+    });
+    state = gitTag(state, ['v1.0.0']).state;
+
+    state = writeWorkingFile(
+      state,
+      'README.md',
+      '# Bisect Sandbox\n\n割引仕様: 会員は一律 10% OFF（price * 0.9）。\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'docs: 割引仕様をREADMEに追記', 'dev-bot').state;
+
+    state = writeWorkingFile(
+      state,
+      'src/currency.ts',
+      'export function formatYen(amount: number): string {\n  return `¥${amount.toLocaleString()}`;\n}\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'feat: 通貨フォーマット関数を追加', 'dev-bot').state;
+
+    // 4番目のコミットでバグ混入（0.9 → 1.1）
+    state = writeWorkingFile(
+      state,
+      'src/discount.ts',
+      '// 10% 割引（バグ: 1.1 を掛けて値上げになってしまっている！）\nexport function applyDiscount(price: number): number {\n  return Math.round(price * 1.1);\n}\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'refactor: 割引計算ロジックを整理', 'dev-bot').state;
+
+    state = writeWorkingFile(
+      state,
+      'src/logger.ts',
+      'export function logInfo(msg: string): void {\n  console.log(`[INFO] ${msg}`);\n}\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'chore: ロガーユーティリティを追加', 'dev-bot').state;
+
+    state = writeWorkingFile(
+      state,
+      'README.md',
+      '# Bisect Sandbox\n\n割引仕様: 会員は一律 10% OFF（price * 0.9）。\n※ 現在 HEAD で価格が10%高くなる不具合が報告されています。\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'docs: 不具合報告メモをREADMEへ追記', 'dev-bot').state;
+    state = gitPush(state, 'origin', 'main', false, true).state;
+    return state;
+  }
+
+  if (preset === 'rebase') {
+    let state = createInitialRepo({
+      owner: 'gitrole-lab',
+      repoName: 'sandbox-rebase',
+      initialMessage: 'chore: Rebase/Squash 演習リポジトリ初期化',
+      author: 'gitrole-bot',
+      files: {
+        'README.md': '# Rebase & Squash Sandbox\n\n`git rebase main` や `git merge --squash` を試せます。\n',
+        'src/app.ts': 'export const APP_VERSION = "1.0.0";\n',
+      },
+    });
+    state = gitSwitch(state, 'feature/clean-history', true).state;
+    state = writeWorkingFile(state, 'src/search.ts', 'export function search(q: string) {\n  return q;\n}\n');
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'wip: 検索モジュールの雛形を追加', 'you').state;
+
+    state = writeWorkingFile(
+      state,
+      'src/search.ts',
+      'export function search(items: string[], q: string): string[] {\n  return items.filter((item) => item.includes(q));\n}\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'wip: 部分一致検索ロジックを実装', 'you').state;
+
+    state = writeWorkingFile(
+      state,
+      'src/search.ts',
+      'export function search(items: string[], q: string): string[] {\n  const key = q.trim().toLowerCase();\n  return items.filter((item) => item.toLowerCase().includes(key));\n}\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'wip: 大文字小文字を区別しないよう改善', 'you').state;
+
+    state = gitSwitch(state, 'main', false).state;
+    state = writeWorkingFile(
+      state,
+      'README.md',
+      '# Rebase & Squash Sandbox\n\n`git rebase main` や `git merge --squash` を試せます。\n\n## Deploy\nGitHub Actions 経由で自動デプロイされます。\n',
+    );
+    state = gitAdd(state, ['.']).state;
+    state = gitCommit(state, 'docs: デプロイ手順をREADMEへ追記', 'teammate-bot').state;
+    state = gitPush(state, 'origin', 'main').state;
+
+    state = gitSwitch(state, 'feature/clean-history', false).state;
+    return state;
+  }
+
   return createInitialRepo({
     owner: 'gitrole-lab',
     repoName: 'sandbox-playground',
@@ -19,7 +209,7 @@ export function createSandboxInitialState(): GitRepoState {
     author: 'gitrole-bot',
     files: {
       'README.md':
-        '# GitRole Sandbox Playground\n\n自由演習モードです。ブランチ・rebase・stash・revert・reflog・PRレビューを好きなだけ試せます。\n',
+        '# GitRole Sandbox Playground\n\n自由演習モードです。ブランチ・bisect・rebase・clean・grep・stash・revert・reflog・PRレビューを好きなだけ試せます。\n',
       '.gitignore': 'node_modules/\n*.log\n.env\n',
       'src/app.ts':
         'export const APP_NAME = "GitRole Sandbox";\nexport const VERSION = "1.0.0";\n\nexport function greet(name: string): string {\n  return `こんにちは、${name}さん！`;\n}\n',
@@ -27,6 +217,11 @@ export function createSandboxInitialState(): GitRepoState {
         '{\n  "theme": "github-dark",\n  "timeoutMs": 3000,\n  "maxRetry": 3\n}\n',
     },
   });
+}
+
+/** フリー演習サンドボックス用の標準初期リポジトリを作成する */
+export function createSandboxInitialState(): GitRepoState {
+  return createSandboxPresetState('standard');
 }
 
 /** チームメンバーが origin/main へ直接新コミットをPushした状況をシミュレートする */
@@ -208,6 +403,20 @@ export function getSandboxQuickChips(repo: GitRepoState): QuickCommandChip[] {
     { label: 'git log --graph', command: 'git log --oneline --graph --all', executeImmediately: true },
   ];
 
+  if (repo.bisectState) {
+    if (!repo.bisectState.foundBadHash) {
+      chips.push(
+        { label: 'git bisect good', command: 'git bisect good', executeImmediately: true },
+        { label: 'git bisect bad', command: 'git bisect bad', executeImmediately: true },
+      );
+    }
+    chips.push(
+      { label: 'git bisect status', command: 'git bisect status', executeImmediately: true },
+      { label: 'git bisect reset', command: 'git bisect reset', executeImmediately: true },
+    );
+    return chips;
+  }
+
   if (st.conflicted.length > 0) {
     chips.push(
       { label: 'git add .', command: 'git add .', executeImmediately: true },
@@ -219,7 +428,7 @@ export function getSandboxQuickChips(repo: GitRepoState): QuickCommandChip[] {
 
   if (st.unstaged.length > 0 || st.untracked.length > 0) {
     chips.push(
-      { label: 'git diff', command: 'git diff', executeImmediately: true },
+      { label: 'git diff --stat', command: 'git diff --stat', executeImmediately: true },
       { label: 'git add .', command: 'git add .', executeImmediately: true },
       { label: 'git stash', command: 'git stash', executeImmediately: true },
     );
@@ -235,6 +444,14 @@ export function getSandboxQuickChips(repo: GitRepoState): QuickCommandChip[] {
     chips.push({ label: 'git stash pop', command: 'git stash pop', executeImmediately: true });
   }
 
+  if (repo.tags['v1.0.0'] && repo.workingDir['src/discount.ts']) {
+    chips.push({
+      label: 'git bisect start HEAD v1.0.0',
+      command: 'git bisect start HEAD v1.0.0',
+      executeImmediately: true,
+    });
+  }
+
   if (branch === 'main') {
     chips.push(
       { label: 'git switch -c ...', command: 'git switch -c feature/', executeImmediately: false },
@@ -243,8 +460,13 @@ export function getSandboxQuickChips(repo: GitRepoState): QuickCommandChip[] {
     );
   } else {
     chips.push(
-      { label: `git push -u origin ${branch}`, command: `git push -u origin ${branch}`, executeImmediately: true },
+      { label: 'git pull origin main', command: 'git pull origin main', executeImmediately: true },
       { label: 'git rebase main', command: 'git rebase main', executeImmediately: true },
+      {
+        label: `git push -u origin ${branch}`,
+        command: `git push -u origin ${branch}`,
+        executeImmediately: true,
+      },
       { label: 'git switch main', command: 'git switch main', executeImmediately: true },
     );
   }

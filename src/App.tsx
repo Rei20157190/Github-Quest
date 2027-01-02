@@ -19,6 +19,7 @@ import {
   getTotalStars,
   getTotalXp,
   loadProgress,
+  parseImportedProgressJson,
   recordStageClear,
   saveProgress,
   type AchievementStatus,
@@ -26,11 +27,13 @@ import {
 } from './game/progression.ts';
 import { ROLE_META, type PlayerRole } from './game/roles.ts';
 import {
-  createSandboxInitialState,
+  createSandboxPresetState,
+  getSandboxPresetMeta,
   getSandboxQuickChips,
   SANDBOX_STORAGE_KEY,
   simulateIncomingPr,
   simulateTeammateMainUpdate,
+  type SandboxPresetId,
 } from './game/sandbox.ts';
 import {
   clearAllStageSessionMeta,
@@ -75,6 +78,7 @@ interface ActiveStageSession {
 interface SandboxSession {
   repoState: GitRepoState;
   role: PlayerRole;
+  presetId: SandboxPresetId;
   simPushStep: number;
   simPrStep: number;
 }
@@ -108,17 +112,18 @@ function buildStageWelcomeEntries(stage: StageDefinition): TerminalEntry[] {
 }
 
 /** サンドボックス起動時の初期ターミナルメッセージを構築する */
-function buildSandboxWelcomeEntries(): TerminalEntry[] {
+function buildSandboxWelcomeEntries(presetId: SandboxPresetId = 'standard'): TerminalEntry[] {
+  const meta = getSandboxPresetMeta(presetId);
   return [
     {
-      id: 'welcome-sandbox',
+      id: `welcome-sandbox-${presetId}`,
       lines: [
         {
-          text: '=== SANDBOX: フリー演習サンドボックス ===',
+          text: `=== SANDBOX: ${meta.label} ===`,
           tone: 'info',
         },
         {
-          text: '全Gitコマンド（rebase / revert / reflog / blame / stash / tag / .gitignore 等）と役割切替・PRレビューを自由に試せます。',
+          text: meta.welcomeHint,
           tone: 'muted',
         },
       ],
@@ -366,25 +371,35 @@ export default function App() {
 
   /** フリー演習サンドボックスを開始する */
   const openSandbox = useCallback(
-    (forceFresh = false) => {
+    (forceFresh = false, presetId?: SandboxPresetId) => {
       cancelPendingBot();
       setClearModal(null);
       sessionRef.current = null;
       setSession(null);
 
       const savedRepo = forceFresh ? null : loadRepoStateFromStorage(SANDBOX_STORAGE_KEY);
-      const repoState = savedRepo ?? createSandboxInitialState();
+      const resolvedPreset: SandboxPresetId =
+        presetId ??
+        (savedRepo?.repoName === 'sandbox-conflict'
+          ? 'conflict'
+          : savedRepo?.repoName === 'sandbox-bisect'
+            ? 'bisect'
+            : savedRepo?.repoName === 'sandbox-rebase'
+              ? 'rebase'
+              : 'standard');
+      const repoState = savedRepo ?? createSandboxPresetState(resolvedPreset);
       saveRepoStateToStorage(SANDBOX_STORAGE_KEY, repoState);
 
       setSandbox({
         repoState,
         role: 'collaborator',
+        presetId: resolvedPreset,
         simPushStep: 0,
         simPrStep: 0,
       });
       setActiveTab('code');
       setSelectedPrNumber(null);
-      setTerminalEntries(buildSandboxWelcomeEntries());
+      setTerminalEntries(buildSandboxWelcomeEntries(resolvedPreset));
       window.scrollTo({ top: 0, behavior: 'instant' });
     },
     [cancelPendingBot],
@@ -899,20 +914,37 @@ export default function App() {
     }
   }, [sandbox, appendTerminalEntry, pushToasts]);
 
+  const handleSandboxSelectPreset = useCallback(
+    (presetId: SandboxPresetId) => {
+      clearRepoStateFromStorage(SANDBOX_STORAGE_KEY);
+      openSandbox(true, presetId);
+      const meta = getSandboxPresetMeta(presetId);
+      pushToasts([
+        {
+          title: `プリセット「${meta.label}」を読み込みました`,
+          body: meta.description,
+          tone: 'info',
+        },
+      ]);
+    },
+    [openSandbox, pushToasts],
+  );
+
   const handleResetSandbox = useCallback(() => {
+    const activePreset = sandbox?.presetId ?? 'standard';
     clearRepoStateFromStorage(SANDBOX_STORAGE_KEY);
-    openSandbox(true);
+    openSandbox(true, activePreset);
     pushToasts([
       {
         title: 'サンドボックスを初期化しました',
-        body: 'リポジトリ・ブランチ・PRを初期状態に戻しました。',
+        body: `「${getSandboxPresetMeta(activePreset).label}」を初期状態に戻しました。`,
         tone: 'info',
       },
     ]);
-  }, [openSandbox, pushToasts]);
+  }, [sandbox?.presetId, openSandbox, pushToasts]);
 
   /* ------------------------------------------------------------------------
-   * ステージ進捗・ヒント・リセット
+   * ステージ進捗・ヒント・リセット・バックアップ復元
    * ------------------------------------------------------------------------ */
 
   const handleRevealNextHint = useCallback(() => {
@@ -956,6 +988,34 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleImportProgress = useCallback(
+    (rawJson: string) => {
+      const parsed = parseImportedProgressJson(rawJson);
+      if (!parsed.ok) {
+        pushToasts([
+          {
+            title: 'バックアップの復元に失敗しました',
+            body: parsed.error,
+            tone: 'danger',
+          },
+        ]);
+        return;
+      }
+      progressRef.current = parsed.progress;
+      saveProgress(parsed.progress);
+      setProgress(parsed.progress);
+      const count = Object.keys(parsed.progress.clearedStages).length;
+      pushToasts([
+        {
+          title: '進捗バックアップを復元しました',
+          body: `${count} ステージのクリア記録・XP・★評価を読み込みました。`,
+          tone: 'success',
+        },
+      ]);
+    },
+    [pushToasts],
+  );
 
   const handleResetAllProgress = useCallback(() => {
     clearProgressStorage();
@@ -1067,6 +1127,7 @@ export default function App() {
             onOpenSandbox={() => openSandbox()}
             onToggleUnlockAll={handleToggleUnlockAll}
             onResetAllProgress={handleResetAllProgress}
+            onImportProgress={handleImportProgress}
             onOpenCommandGuide={() => setGuideOpen(true)}
           />
         </main>
@@ -1095,6 +1156,8 @@ export default function App() {
             missionBanner={
               <SandboxBanner
                 role={sandbox.role}
+                presetId={sandbox.presetId}
+                onSelectPreset={handleSandboxSelectPreset}
                 onChangeRole={handleSandboxRoleChange}
                 onSimulateTeammatePush={handleSandboxSimulatePush}
                 onSimulateIncomingPr={handleSandboxSimulatePr}
