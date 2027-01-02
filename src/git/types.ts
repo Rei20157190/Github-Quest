@@ -1,6 +1,6 @@
 /**
  * インメモリGitエンジンの型定義。
- * 本物のGitのDAG構造（コミット・親ポインタ・ツリー・インデックス・ワーキングツリー・リモート・PR）を表現する。
+ * 本物のGitのDAG構造（コミット・親ポインタ・ツリー・インデックス・ワーキングツリー・リモート・PR・Bisect）を表現する。
  */
 
 /** コミットオブジェクト（DAGノード） */
@@ -32,6 +32,22 @@ export interface GitMergeState {
   targetCommitHash: string;
   /** 未解消のコンフリクトファイル一覧 */
   conflictedFiles: string[];
+}
+
+/** 進行中の git bisect（二分探索）セッション状態 */
+export interface GitBisectState {
+  /** bisect 開始前のブランチ名（デタッチド開始時は null） */
+  originalBranch: string | null;
+  /** bisect 開始前の HEAD コミットハッシュ */
+  originalHeadHash: string;
+  /** 最も古い既知の bad コミットハッシュ */
+  badHash: string | null;
+  /** 既知の good コミットハッシュ一覧 */
+  goodHashes: string[];
+  /** 残りの探索候補コミット（古い順 → 最新 badHash） */
+  candidates: string[];
+  /** 特定された最初の bad コミットハッシュ */
+  foundBadHash?: string;
 }
 
 /** Pull Request の状態 */
@@ -75,6 +91,8 @@ export interface PullRequest {
   everRequestedChanges: boolean;
   /** マージ時に生成されたマージコミットのハッシュ */
   mergeCommitHash?: string;
+  /** どのマージ方式で統合されたか（通常マージ / Squash） */
+  mergeStrategy?: 'merge' | 'squash';
   createdAt: number;
   events: PRTimelineEvent[];
 }
@@ -118,6 +136,8 @@ export interface GitRepoState {
   repoName: string;
   defaultBranch: string;
   head: GitHead;
+  /** 直前にいたブランチ名（git switch - 用） */
+  previousBranch: string | null;
   /** ローカルブランチ（refs/heads/* -> コミットハッシュ） */
   branches: Record<string, string>;
   /** リモート追跡ブランチ（refs/remotes/origin/* -> コミットハッシュ） */
@@ -132,6 +152,8 @@ export interface GitRepoState {
   workingDir: Record<string, string>;
   /** コンフリクト発生中などのマージ状態 */
   mergeState: GitMergeState | null;
+  /** 進行中の git bisect 状態 */
+  bisectState: GitBisectState | null;
   /** git stash スタック（先頭 index=0 が最新 stash@{0}） */
   stashes: GitStashEntry[];
   /** git reflog（先頭 index=0 が最新 HEAD@{0}） */
@@ -142,8 +164,18 @@ export interface GitRepoState {
   historyCounter: number;
   /** コンフリクトを経験した回数（ステージ判定用） */
   conflictsEncountered: number;
-  /** 削除済みブランチ名履歴（Stage 2-4 判定用） */
+  /** 削除済みブランチ名履歴（Stage 2-4 / 8-1 判定用） */
   deletedBranches: string[];
+  /** 改名済みブランチ履歴（Stage 8-1 判定用） */
+  renamedBranches: Array<{ from: string; to: string }>;
+  /** 削除済みリモートブランチ名履歴（Stage 9-2 判定用） */
+  deletedRemoteBranches: string[];
+  /** --force / --force-with-lease で更新したブランチ履歴（Stage 8-2 判定用） */
+  forcePushedBranches: string[];
+  /** git bisect で特定した bad コミットハッシュ一覧（Stage 8-4 / 9-4 判定用） */
+  bisectFoundHashes: string[];
+  /** git clean -f で掃除したファイル一覧（Stage 8-3 判定用） */
+  cleanedFiles: string[];
   /** stash を使った回数（Stage 3-4 判定用） */
   stashUsedCount: number;
 }
@@ -236,13 +268,21 @@ export interface CommandExecutionResult {
     | 'blame'
     | 'mv'
     | 'rm'
+    | 'bisect'
+    | 'clean'
+    | 'grep'
     | 'other';
-  /** 追加メタ情報（Push先ブランチ名・タグ名など） */
+  /** 追加メタ情報（Push先ブランチ名・タグ名・Bisect特定ハッシュなど） */
   meta?: {
     branch?: string;
     tag?: string;
     commitHash?: string;
     hadConflict?: boolean;
     amended?: boolean;
+    forcePush?: boolean;
+    forceWithLease?: boolean;
+    deletedRemoteBranch?: string;
+    bisectFoundHash?: string;
+    squashMerged?: boolean;
   };
 }

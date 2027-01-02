@@ -10,6 +10,7 @@ import { diffTrees, splitLines, threeWayMergeText } from './diff.ts';
 import {
   cloneRepoState,
   getWorkingTreeStatus,
+  gitFetch,
   nextTimestamp,
   recordReflog,
   resolveRef,
@@ -624,5 +625,42 @@ export function gitMergeAbort(state: GitRepoState): CommandExecutionResult {
     lines: [{ text: '進行中のマージを中止し、HEAD の状態へ戻しました。', tone: 'info' }],
     exitCode: 0,
     action: 'merge',
+  };
+}
+
+/** git pull --rebase [origin] [branch] 実装 */
+export function gitPullRebase(
+  state: GitRepoState,
+  remoteName = 'origin',
+  branchArg?: string,
+  author = 'you',
+): CommandExecutionResult {
+  const fetchRes = gitFetch(state, remoteName);
+  if (fetchRes.exitCode !== 0) {
+    return { ...fetchRes, action: 'pull' };
+  }
+
+  const currentBranch = getCurrentBranch(fetchRes.state);
+  const targetBranch = branchArg ?? currentBranch ?? fetchRes.state.defaultBranch;
+
+  if (!fetchRes.state.remoteTracking[targetBranch]) {
+    return {
+      state: fetchRes.state,
+      lines: [
+        ...fetchRes.lines,
+        { text: `fatal: couldn't find remote ref ${targetBranch}`, tone: 'error' },
+      ],
+      exitCode: 128,
+      action: 'pull',
+    };
+  }
+
+  const rebaseRes = gitRebase(fetchRes.state, `origin/${targetBranch}`, author);
+  return {
+    state: rebaseRes.state,
+    lines: [...fetchRes.lines, ...rebaseRes.lines],
+    exitCode: rebaseRes.exitCode,
+    action: 'pull',
+    meta: rebaseRes.meta,
   };
 }

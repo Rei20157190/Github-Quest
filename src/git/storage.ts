@@ -31,10 +31,21 @@ export function loadRepoStateFromStorage(stageId: string): GitRepoState | null {
     }
     return {
       ...parsed,
+      previousBranch: typeof parsed.previousBranch === 'string' ? parsed.previousBranch : null,
+      bisectState: parsed.bisectState ?? null,
       tags: parsed.tags ?? {},
       stashes: Array.isArray(parsed.stashes) ? parsed.stashes : [],
       reflog: Array.isArray(parsed.reflog) ? parsed.reflog : [],
       deletedBranches: Array.isArray(parsed.deletedBranches) ? parsed.deletedBranches : [],
+      renamedBranches: Array.isArray(parsed.renamedBranches) ? parsed.renamedBranches : [],
+      deletedRemoteBranches: Array.isArray(parsed.deletedRemoteBranches)
+        ? parsed.deletedRemoteBranches
+        : [],
+      forcePushedBranches: Array.isArray(parsed.forcePushedBranches)
+        ? parsed.forcePushedBranches
+        : [],
+      bisectFoundHashes: Array.isArray(parsed.bisectFoundHashes) ? parsed.bisectFoundHashes : [],
+      cleanedFiles: Array.isArray(parsed.cleanedFiles) ? parsed.cleanedFiles : [],
       stashUsedCount: typeof parsed.stashUsedCount === 'number' ? parsed.stashUsedCount : 0,
       remote: {
         ...parsed.remote,

@@ -2,6 +2,7 @@ import {
   gitBlame,
   gitMergeAbort,
   gitMv,
+  gitPullRebase,
   gitRebase,
   gitReflog,
   gitReset,
@@ -9,6 +10,7 @@ import {
   gitRm,
   gitShow,
 } from './advancedOps.ts';
+import { gitBisect, gitClean, gitGrep } from './bisectOps.ts';
 import {
   gitAdd,
   gitBranch,
@@ -88,22 +90,26 @@ function buildHelpLines(): TerminalLine[] {
     { text: 'GitRole Quest 疑似ターミナル — 利用可能なコマンド:', tone: 'info' },
     { text: '  git status                       作業ツリーとステージ状態を確認', tone: 'default' },
     { text: '  git add <ファイル | .>           変更をステージングエリアへ追加', tone: 'default' },
-    { text: '  git commit [-a] [--amend] -m ".." コミット作成・直前コミットの修正', tone: 'default' },
-    { text: '  git diff [--staged | refA refB]  変更差分を表示', tone: 'default' },
-    { text: '  git branch [-a | -d <名>]        ブランチ一覧・作成・削除', tone: 'default' },
-    { text: '  git switch [-c] <ブランチ>       ブランチ切り替え・新規作成', tone: 'default' },
-    { text: '  git merge [--abort | <ブランチ>] マージ実行・コンフリクト中止', tone: 'default' },
+    { text: '  git commit [-a] [--amend] [--no-edit] -m ".." コミット作成・直前修正', tone: 'default' },
+    { text: '  git diff [--staged|--stat|A B]   変更差分・統計を表示', tone: 'default' },
+    { text: '  git branch [-a|-m <新名>|-d/-D]  ブランチ一覧・作成・改名・削除', tone: 'default' },
+    { text: '  git switch [-c|--detach|-] <名>  ブランチ切替・作成・直前復帰', tone: 'default' },
+    { text: '  git merge [--squash|--no-ff|--abort] <名> マージ・Squash統合・中止', tone: 'default' },
     { text: '  git rebase <ブランチ>            履歴を一直線に付け替え', tone: 'default' },
-    { text: '  git fetch / pull / push [--tags] リモート同期・タグ公開', tone: 'default' },
+    { text: '  git fetch / pull [--rebase]      リモート取得・マージ/リベース同期', tone: 'default' },
+    { text: '  git push [-u|--force-with-lease|--delete|--tags] リモート送信・削除', tone: 'default' },
     { text: '  git stash [list | pop | drop]    作業中の変更を一時退避・復元', tone: 'default' },
     { text: '  git tag [<名前> | -d <名前>]     リリースタグの作成・一覧・削除', tone: 'default' },
     { text: '  git restore [--staged] <ファイル> 変更やステージングを取り消す', tone: 'default' },
     { text: '  git reset [--soft|--mixed|--hard] <ref> コミット位置を巻き戻す', tone: 'default' },
     { text: '  git revert <ref>                 履歴を壊さず打ち消しコミットを作成', tone: 'default' },
     { text: '  git cherry-pick <ref>            特定の1コミットだけを移植', tone: 'default' },
-    { text: '  git reflog / show / blame        HEAD移動履歴・詳細差分・行別作成者調査', tone: 'default' },
+    { text: '  git bisect <start|bad|good|reset> 二分探索でバグ混入コミットを特定', tone: 'default' },
+    { text: '  git clean -n / -f                未追跡の一時ファイルをプレビュー/削除', tone: 'default' },
+    { text: '  git grep [-i] <文字列>           追跡済みファイルから横断検索', tone: 'default' },
+    { text: '  git reflog / show / blame        HEAD履歴・詳細差分・行別作成者調査', tone: 'default' },
     { text: '  git mv <元> <先> / git rm <file> ファイル名変更・削除をステージ', tone: 'default' },
-    { text: '  git log [--oneline] [--graph] [--all] [--stat] コミット履歴を表示', tone: 'default' },
+    { text: '  git log [--oneline|--graph|--all|--stat|--grep=..|--author=..]', tone: 'default' },
     { text: '  ls / cat <ファイル> / clear      ファイル確認・画面クリア', tone: 'muted' },
   ];
 }
@@ -214,6 +220,7 @@ export function executeCommand(
 
     case 'commit': {
       const amend = subArgs.includes('--amend');
+      const noEdit = subArgs.includes('--no-edit');
       const all =
         subArgs.includes('-a') ||
         subArgs.includes('--all') ||
@@ -243,7 +250,7 @@ export function executeCommand(
           action: 'commit',
         };
       }
-      return gitCommit(state, message, author, { amend, all });
+      return gitCommit(state, noEdit ? '' : message, author, { amend, all });
     }
 
     case 'branch':
@@ -251,22 +258,33 @@ export function executeCommand(
 
     case 'switch': {
       const createFlag = subArgs.includes('-c') || subArgs.includes('--create');
-      const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
-      return gitSwitch(state, target, createFlag);
+      const detachFlag = subArgs.includes('--detach') || subArgs.includes('-d');
+      const target =
+        subArgs.find((a) => a === '-' || !a.startsWith('-')) ?? '';
+      return gitSwitch(state, target, createFlag, { detach: detachFlag });
     }
 
     case 'checkout': {
       const createFlag = subArgs.includes('-b');
-      const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
-      return gitSwitch(state, target, createFlag);
+      const target =
+        subArgs.find((a) => a === '-' || !a.startsWith('-')) ?? '';
+      const isExistingBranchOrTracking =
+        target === '-' ||
+        Boolean(state.branches[target]) ||
+        Boolean(state.remoteTracking[target]);
+      return gitSwitch(state, target, createFlag, {
+        detach: !createFlag && Boolean(target) && !isExistingBranchOrTracking,
+      });
     }
 
     case 'merge': {
       if (subArgs.includes('--abort')) {
         return gitMergeAbort(state);
       }
+      const squash = subArgs.includes('--squash');
+      const noFf = subArgs.includes('--no-ff');
       const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
-      return gitMerge(state, target, author);
+      return gitMerge(state, target, author, { squash, noFf });
     }
 
     case 'rebase': {
@@ -280,19 +298,41 @@ export function executeCommand(
     }
 
     case 'pull': {
+      const useRebase = subArgs.includes('--rebase') || subArgs.includes('-r');
       const positional = subArgs.filter((a) => !a.startsWith('-'));
       const remote = positional[0] ?? 'origin';
       const branch = positional[1];
+      if (useRebase) {
+        return gitPullRebase(state, remote, branch, author);
+      }
       return gitPull(state, remote, branch, author);
     }
 
     case 'push': {
       const setUpstream = subArgs.includes('-u') || subArgs.includes('--set-upstream');
       const pushTags = subArgs.includes('--tags');
+      const force = subArgs.includes('--force') || subArgs.includes('-f');
+      const forceWithLease = subArgs.includes('--force-with-lease');
+      const deleteIdx = subArgs.findIndex((a) => a === '--delete' || a === '-d');
+
       const positional = subArgs.filter((a) => !a.startsWith('-'));
       const remote = positional[0] ?? 'origin';
-      const refArg = positional[1];
-      return gitPush(state, remote, refArg, setUpstream, pushTags);
+      let refArg: string | undefined = positional[1];
+      let deleteBranch: string | undefined;
+
+      if (deleteIdx !== -1) {
+        deleteBranch = positional[1] ?? subArgs[deleteIdx + 1];
+        refArg = undefined;
+      } else if (refArg && refArg.startsWith(':') && refArg.length > 1) {
+        deleteBranch = refArg.slice(1);
+        refArg = undefined;
+      }
+
+      return gitPush(state, remote, refArg, setUpstream, pushTags, {
+        force,
+        forceWithLease,
+        deleteBranch,
+      });
     }
 
     case 'stash':
@@ -302,14 +342,29 @@ export function executeCommand(
       return gitTag(state, subArgs);
 
     case 'cherry-pick': {
+      if (subArgs.includes('--abort')) {
+        return gitMergeAbort(state);
+      }
       const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
       return gitCherryPick(state, target, author);
     }
 
     case 'revert': {
+      if (subArgs.includes('--abort')) {
+        return gitMergeAbort(state);
+      }
       const target = subArgs.find((a) => !a.startsWith('-')) ?? '';
       return gitRevert(state, target, author);
     }
+
+    case 'bisect':
+      return gitBisect(state, subArgs);
+
+    case 'clean':
+      return gitClean(state, subArgs);
+
+    case 'grep':
+      return gitGrep(state, subArgs);
 
     case 'reflog':
       return gitReflog(state);
@@ -337,14 +392,15 @@ export function executeCommand(
 
     case 'diff': {
       const staged = subArgs.includes('--staged') || subArgs.includes('--cached');
+      const stat = subArgs.includes('--stat');
       const positional = subArgs.filter((a) => !a.startsWith('-'));
       if (positional.length >= 2) {
-        return gitDiff(state, false, { refA: positional[0], refB: positional[1] });
+        return gitDiff(state, false, { refA: positional[0], refB: positional[1], stat });
       }
       if (positional.length === 1) {
-        return gitDiff(state, staged, { filePath: positional[0] });
+        return gitDiff(state, staged, { filePath: positional[0], stat });
       }
-      return gitDiff(state, staged);
+      return gitDiff(state, staged, { stat });
     }
 
     case 'log': {
@@ -353,12 +409,25 @@ export function executeCommand(
       const graph = subArgs.includes('--graph');
       const stat = subArgs.includes('--stat');
       let limit: number | undefined;
-      const nIdx = subArgs.findIndex((a) => a === '-n');
-      if (nIdx !== -1 && subArgs[nIdx + 1]) {
-        const parsed = Number.parseInt(subArgs[nIdx + 1], 10);
-        if (!Number.isNaN(parsed) && parsed > 0) limit = parsed;
+      let grep: string | undefined;
+      let authorFilter: string | undefined;
+
+      for (let i = 0; i < subArgs.length; i++) {
+        const a = subArgs[i];
+        if (a === '-n' && subArgs[i + 1]) {
+          const parsed = Number.parseInt(subArgs[i + 1], 10);
+          if (!Number.isNaN(parsed) && parsed > 0) limit = parsed;
+        } else if (a.startsWith('--grep=')) {
+          grep = a.slice('--grep='.length);
+        } else if (a === '--grep' && subArgs[i + 1]) {
+          grep = subArgs[i + 1];
+        } else if (a.startsWith('--author=')) {
+          authorFilter = a.slice('--author='.length);
+        } else if (a === '--author' && subArgs[i + 1]) {
+          authorFilter = subArgs[i + 1];
+        }
       }
-      return gitLog(state, { oneline, all, graph, stat, limit });
+      return gitLog(state, { oneline, all, graph, stat, limit, grep, author: authorFilter });
     }
 
     case 'restore': {
@@ -373,18 +442,21 @@ export function executeCommand(
       const isMixed = subArgs.includes('--mixed');
       const positional = subArgs.filter((a) => !a.startsWith('-'));
 
-      // --soft / --hard / --mixed 指定時、または単一引数がコミット参照（HEAD~1 / SHA等）の場合は本格的な git reset を実行
       if (isSoft || isHard || isMixed) {
         const mode = isSoft ? 'soft' : isHard ? 'hard' : 'mixed';
         const targetRef = positional[0] ?? 'HEAD';
         return gitReset(state, mode, targetRef);
       }
 
-      if (positional.length === 1 && (positional[0].includes('~') || positional[0].includes('^') || positional[0].startsWith('HEAD@'))) {
+      if (
+        positional.length === 1 &&
+        (positional[0].includes('~') ||
+          positional[0].includes('^') ||
+          positional[0].startsWith('HEAD@'))
+      ) {
         return gitReset(state, 'mixed', positional[0]);
       }
 
-      // 引数なし / git reset HEAD <file> は従来どおり unstage として処理
       const files = positional.filter((a) => a !== 'HEAD');
       return gitRestore(state, files.length > 0 ? files : ['.'], true);
     }
@@ -404,6 +476,9 @@ export function executeCommand(
         rebse: 'git rebase',
         revrt: 'git revert',
         reflg: 'git reflog',
+        bisct: 'git bisect start',
+        clen: 'git clean -n',
+        grp: 'git grep <検索語>',
       };
       const hint = suggestions[sub];
       return {

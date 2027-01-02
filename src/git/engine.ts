@@ -86,6 +86,7 @@ export function createInitialRepo(options: {
     repoName: options.repoName,
     defaultBranch,
     head: { type: 'branch', branch: defaultBranch },
+    previousBranch: null,
     branches: { [defaultBranch]: initialHash },
     remoteTracking: withRemote ? { [defaultBranch]: initialHash } : {},
     tags: {},
@@ -93,6 +94,7 @@ export function createInitialRepo(options: {
     index: { ...initialTree },
     workingDir: { ...initialTree },
     mergeState: null,
+    bisectState: null,
     stashes: [],
     reflog: [
       {
@@ -112,6 +114,11 @@ export function createInitialRepo(options: {
     historyCounter: 1,
     conflictsEncountered: 0,
     deletedBranches: [],
+    renamedBranches: [],
+    deletedRemoteBranches: [],
+    forcePushedBranches: [],
+    bisectFoundHashes: [],
+    cleanedFiles: [],
     stashUsedCount: 0,
   };
 }
@@ -754,15 +761,85 @@ function isValidBranchName(name: string): boolean {
   return /^[a-zA-Z0-9._/-]+$/.test(name);
 }
 
-/** git branch 実装 */
+/** git branch 実装（一覧 / 作成 / -m改名 / -d安全削除 / -D強制削除） */
 export function gitBranch(
   state: GitRepoState,
   args: string[],
 ): CommandExecutionResult {
   const showAll = args.includes('-a') || args.includes('--all');
+  const renameFlagIndex = args.findIndex((a) => a === '-m' || a === '-M');
+
+  if (renameFlagIndex !== -1) {
+    const rest = args.filter((_, idx) => idx !== renameFlagIndex && !args[idx].startsWith('-'));
+    const current = getCurrentBranch(state);
+    let oldName: string;
+    let newName: string;
+    if (rest.length >= 2) {
+      oldName = rest[0];
+      newName = rest[1];
+    } else if (rest.length === 1 && current) {
+      oldName = current;
+      newName = rest[0];
+    } else {
+      return {
+        state,
+        lines: [{ text: 'usage: git branch -m [<旧ブランチ名>] <新ブランチ名>', tone: 'warning' }],
+        exitCode: 128,
+        action: 'branch',
+      };
+    }
+
+    if (!state.branches[oldName]) {
+      return {
+        state,
+        lines: [{ text: `error: refname refs/heads/${oldName} not found`, tone: 'error' }],
+        exitCode: 128,
+        action: 'branch',
+      };
+    }
+    if (!isValidBranchName(newName)) {
+      return {
+        state,
+        lines: [{ text: `fatal: '${newName}' is not a valid branch name.`, tone: 'error' }],
+        exitCode: 128,
+        action: 'branch',
+      };
+    }
+    if (oldName !== newName && state.branches[newName] && args[renameFlagIndex] !== '-M') {
+      return {
+        state,
+        lines: [{ text: `fatal: a branch named '${newName}' already exists`, tone: 'error' }],
+        exitCode: 128,
+        action: 'branch',
+      };
+    }
+
+    const next = cloneRepoState(state);
+    const tipHash = next.branches[oldName];
+    delete next.branches[oldName];
+    next.branches[newName] = tipHash;
+    if (next.head.type === 'branch' && next.head.branch === oldName) {
+      next.head = { type: 'branch', branch: newName };
+    }
+    if (next.previousBranch === oldName) {
+      next.previousBranch = newName;
+    }
+    next.renamedBranches.push({ from: oldName, to: newName });
+    recordReflog(next, tipHash, 'branch', `renamed ${oldName} to ${newName}`, nextTimestamp(next));
+
+    return {
+      state: next,
+      lines: [{ text: `ブランチ名を変更しました: ${oldName} -> ${newName}`, tone: 'success' }],
+      exitCode: 0,
+      action: 'branch',
+      meta: { branch: newName },
+    };
+  }
+
   const deleteFlagIndex = args.findIndex((a) => a === '-d' || a === '-D');
 
   if (deleteFlagIndex !== -1) {
+    const forceDelete = args[deleteFlagIndex] === '-D';
     const target = args[deleteFlagIndex + 1];
     if (!target) {
       return {
@@ -789,6 +866,30 @@ export function gitBranch(
         action: 'branch',
       };
     }
+
+    // -d（安全削除）の場合は現在のHEADまたはmainへマージ済みか検証する
+    if (!forceDelete) {
+      const targetHash = state.branches[target];
+      const headHash = getHeadCommitHash(state);
+      const mainHash = state.branches[state.defaultBranch];
+      const mergedIntoHead = isAncestor(state.commits, targetHash, headHash);
+      const mergedIntoMain = Boolean(mainHash && isAncestor(state.commits, targetHash, mainHash));
+      if (!mergedIntoHead && !mergedIntoMain) {
+        return {
+          state,
+          lines: [
+            { text: `error: The branch '${target}' is not fully merged.`, tone: 'error' },
+            {
+              text: `If you are sure you want to delete it, run 'git branch -D ${target}'.`,
+              tone: 'warning',
+            },
+          ],
+          exitCode: 1,
+          action: 'branch',
+        };
+      }
+    }
+
     const next = cloneRepoState(state);
     const oldHash = shortHash(next.branches[target]);
     delete next.branches[target];
@@ -852,11 +953,12 @@ export function gitBranch(
   };
 }
 
-/** git switch / git checkout 実装 */
+/** git switch / git checkout 実装（-直前ブランチ復帰・--detach / タグ・SHAチェックアウト対応） */
 export function gitSwitch(
   state: GitRepoState,
   branchName: string,
   createNew: boolean,
+  options: { detach?: boolean } = {},
 ): CommandExecutionResult {
   if (!branchName) {
     return {
@@ -878,69 +980,130 @@ export function gitSwitch(
     };
   }
 
-  const next = cloneRepoState(state);
-
-  if (createNew) {
-    if (!isValidBranchName(branchName)) {
+  // git switch - / git checkout - で直前ブランチへ戻る
+  let resolvedTarget = branchName;
+  if (!createNew && branchName === '-') {
+    if (!state.previousBranch || !state.branches[state.previousBranch]) {
       return {
         state,
-        lines: [{ text: `fatal: '${branchName}' is not a valid branch name.`, tone: 'error' }],
+        lines: [{ text: 'fatal: invalid reference: -（直前に切り替えたブランチ履歴がありません）', tone: 'error' }],
         exitCode: 128,
         action: 'switch',
       };
     }
-    if (next.branches[branchName]) {
+    resolvedTarget = state.previousBranch;
+  }
+
+  const next = cloneRepoState(state);
+  const currentBranch = getCurrentBranch(next);
+
+  if (createNew) {
+    if (!isValidBranchName(resolvedTarget)) {
       return {
         state,
-        lines: [{ text: `fatal: a branch named '${branchName}' already exists`, tone: 'error' }],
+        lines: [{ text: `fatal: '${resolvedTarget}' is not a valid branch name.`, tone: 'error' }],
+        exitCode: 128,
+        action: 'switch',
+      };
+    }
+    if (next.branches[resolvedTarget]) {
+      return {
+        state,
+        lines: [{ text: `fatal: a branch named '${resolvedTarget}' already exists`, tone: 'error' }],
         exitCode: 128,
         action: 'switch',
       };
     }
     const headHash = getHeadCommitHash(next);
-    next.branches[branchName] = headHash;
-    next.head = { type: 'branch', branch: branchName };
+    next.branches[resolvedTarget] = headHash;
+    if (currentBranch) next.previousBranch = currentBranch;
+    next.head = { type: 'branch', branch: resolvedTarget };
     return {
       state: next,
-      lines: [{ text: `Switched to a new branch '${branchName}'`, tone: 'success' }],
+      lines: [{ text: `Switched to a new branch '${resolvedTarget}'`, tone: 'success' }],
       exitCode: 0,
       action: 'switch',
-      meta: { branch: branchName },
+      meta: { branch: resolvedTarget },
+    };
+  }
+
+  // デタッチドHEADチェックアウト（git switch --detach <ref> / git checkout <sha|tag>）
+  if (options.detach) {
+    const targetHash = resolveRef(next, resolvedTarget);
+    const targetCommit = targetHash ? next.commits[targetHash] : undefined;
+    if (!targetHash || !targetCommit) {
+      return {
+        state,
+        lines: [{ text: `fatal: invalid reference: ${resolvedTarget}`, tone: 'error' }],
+        exitCode: 128,
+        action: 'switch',
+      };
+    }
+    const st = getWorkingTreeStatus(next);
+    if (st.staged.length > 0 || st.unstaged.length > 0) {
+      return {
+        state,
+        lines: [
+          { text: 'error: 未コミットの変更があるため detached HEAD へ切り替えできません。', tone: 'error' },
+        ],
+        exitCode: 1,
+        action: 'switch',
+      };
+    }
+    if (currentBranch) next.previousBranch = currentBranch;
+    next.head = { type: 'detached', hash: targetHash };
+    next.index = { ...targetCommit.tree };
+    next.workingDir = { ...targetCommit.tree };
+    recordReflog(
+      next,
+      targetHash,
+      'checkout',
+      `moving from ${currentBranch ?? 'HEAD'} to ${resolvedTarget}`,
+      nextTimestamp(next),
+    );
+    return {
+      state: next,
+      lines: [
+        { text: `Note: switching to '${resolvedTarget}'. You are in 'detached HEAD' state.`, tone: 'warning' },
+        { text: `HEAD is now at ${shortHash(targetHash)} ${targetCommit.message}`, tone: 'info' },
+      ],
+      exitCode: 0,
+      action: 'switch',
+      meta: { commitHash: targetHash },
     };
   }
 
   // ローカルに無くてリモート追跡ブランチがある場合は自動でトラッキングブランチを作成
   let createdTracking = false;
-  if (!next.branches[branchName] && next.remoteTracking[branchName]) {
-    next.branches[branchName] = next.remoteTracking[branchName];
+  if (!next.branches[resolvedTarget] && next.remoteTracking[resolvedTarget]) {
+    next.branches[resolvedTarget] = next.remoteTracking[resolvedTarget];
     createdTracking = true;
   }
 
-  if (!next.branches[branchName]) {
+  if (!next.branches[resolvedTarget]) {
     return {
       state,
       lines: [
-        { text: `fatal: invalid reference: ${branchName}`, tone: 'error' },
-        { text: `ヒント: 新規作成する場合は "git switch -c ${branchName}" を使用してください。`, tone: 'muted' },
+        { text: `fatal: invalid reference: ${resolvedTarget}`, tone: 'error' },
+        { text: `ヒント: 新規作成する場合は "git switch -c ${resolvedTarget}" を使用してください。`, tone: 'muted' },
       ],
       exitCode: 128,
       action: 'switch',
     };
   }
 
-  const currentBranch = getCurrentBranch(next);
-  if (currentBranch === branchName) {
+  if (currentBranch === resolvedTarget) {
     return {
       state,
-      lines: [{ text: `Already on '${branchName}'`, tone: 'muted' }],
+      lines: [{ text: `Already on '${resolvedTarget}'`, tone: 'muted' }],
       exitCode: 0,
       action: 'switch',
-      meta: { branch: branchName },
+      meta: { branch: resolvedTarget },
     };
   }
 
   const currentTree = getHeadTree(next);
-  const targetHash = next.branches[branchName];
+  const targetHash = next.branches[resolvedTarget];
   const targetTree = next.commits[targetHash]?.tree ?? {};
 
   // 未コミット変更が切り替え先で上書きされる場合は安全にブロック
@@ -988,40 +1151,42 @@ export function gitSwitch(
     }
   }
 
-  next.head = { type: 'branch', branch: branchName };
+  if (currentBranch) next.previousBranch = currentBranch;
+  next.head = { type: 'branch', branch: resolvedTarget };
   next.index = nextIndex;
   next.workingDir = nextWorking;
   recordReflog(
     next,
     targetHash,
     'checkout',
-    `moving from ${currentBranch ?? 'HEAD'} to ${branchName}`,
+    `moving from ${currentBranch ?? 'HEAD'} to ${resolvedTarget}`,
     nextTimestamp(next),
   );
 
   const lines: TerminalLine[] = [];
   if (createdTracking) {
     lines.push({
-      text: `branch '${branchName}' set up to track 'origin/${branchName}'.`,
+      text: `branch '${resolvedTarget}' set up to track 'origin/${resolvedTarget}'.`,
       tone: 'info',
     });
   }
-  lines.push({ text: `Switched to branch '${branchName}'`, tone: 'success' });
+  lines.push({ text: `Switched to branch '${resolvedTarget}'`, tone: 'success' });
 
   return {
     state: next,
     lines,
     exitCode: 0,
     action: 'switch',
-    meta: { branch: branchName },
+    meta: { branch: resolvedTarget },
   };
 }
 
-/** git merge 実装（Fast-Forward / 3-wayマージ / コンフリクト発生） */
+/** git merge 実装（Fast-Forward / 3-wayマージ / --squash / --no-ff / コンフリクト発生） */
 export function gitMerge(
   state: GitRepoState,
   targetRef: string,
   author = 'you',
+  options: { squash?: boolean; noFf?: boolean } = {},
 ): CommandExecutionResult {
   if (!targetRef) {
     return {
@@ -1076,8 +1241,8 @@ export function gitMerge(
   const next = cloneRepoState(state);
   const currentBranch = getCurrentBranch(next);
 
-  // Fast-Forward 判定
-  if (isAncestor(next.commits, headHash, targetHash)) {
+  // Fast-Forward 判定（--no-ff や --squash が指定されていない場合のみ）
+  if (!options.noFf && !options.squash && isAncestor(next.commits, headHash, targetHash)) {
     const targetTree = { ...next.commits[targetHash].tree };
     const diffs = diffTrees(next.commits[headHash].tree, targetTree);
     if (next.head.type === 'branch') {
@@ -1087,6 +1252,13 @@ export function gitMerge(
     }
     next.index = { ...targetTree };
     next.workingDir = { ...targetTree };
+    recordReflog(
+      next,
+      targetHash,
+      'merge',
+      `${targetRef}: Fast-forward`,
+      nextTimestamp(next),
+    );
 
     const lines: TerminalLine[] = [
       { text: `Updating ${shortHash(headHash)}..${shortHash(targetHash)}`, tone: 'info' },
@@ -1106,7 +1278,7 @@ export function gitMerge(
     };
   }
 
-  // 3-way マージ
+  // 3-way マージ（または --squash / --no-ff 統合）
   const baseHash = findMergeBase(next.commits, headHash, targetHash);
   const baseTree = baseHash ? next.commits[baseHash].tree : {};
   const oursTree = next.commits[headHash].tree;
@@ -1159,7 +1331,6 @@ export function gitMerge(
 
   if (conflictedFiles.length > 0) {
     next.workingDir = { ...mergedTree };
-    // 競合していないファイルはインデックスへ反映、競合ファイルは未解消として残す
     const nextIndex = { ...mergedTree };
     for (const cf of conflictedFiles) {
       if (oursTree[cf] !== undefined) {
@@ -1192,7 +1363,36 @@ export function gitMerge(
     };
   }
 
-  // クリーンな3-wayマージコミットを作成
+  // --squash: コミットせずインデックスとワーキングツリーへ集約して停止する
+  if (options.squash) {
+    const diffs = diffTrees(oursTree, mergedTree);
+    next.index = { ...mergedTree };
+    next.workingDir = { ...mergedTree };
+    lines.push({ text: 'Squash commit -- not updating HEAD', tone: 'info' });
+    lines.push({
+      text: 'Automatic squash went well; stopped before committing as requested',
+      tone: 'success',
+    });
+    for (const d of diffs) {
+      lines.push({
+        text: ` ${d.filePath} | +${d.additions} -${d.deletions}`,
+        tone: 'muted',
+      });
+    }
+    lines.push({
+      text: 'ヒント: すべての変更がステージ済みです。"git commit -m \\"...\\"" で1つのコミットにまとめましょう。',
+      tone: 'info',
+    });
+    return {
+      state: next,
+      lines,
+      exitCode: 0,
+      action: 'merge',
+      meta: { branch: currentBranch ?? 'HEAD', hadConflict: false, squashMerged: true },
+    };
+  }
+
+  // クリーンな3-way（または --no-ff）マージコミットを作成
   const mergeMsg = `Merge ${targetRef} into ${currentBranch ?? 'HEAD'}`;
   const timestamp = nextTimestamp(next);
   const parents = [headHash, targetHash];
@@ -1323,13 +1523,14 @@ export function gitPull(
   };
 }
 
-/** git push 実装（通常ブランチPush / 単一タグPush / --tags 対応） */
+/** git push 実装（通常ブランチPush / 単一タグPush / --tags / --force / --force-with-lease / --delete 対応） */
 export function gitPush(
   state: GitRepoState,
   remoteName = 'origin',
   refArg?: string,
   setUpstream = false,
   pushTags = false,
+  options: { force?: boolean; forceWithLease?: boolean; deleteBranch?: string } = {},
 ): CommandExecutionResult {
   if (remoteName !== 'origin') {
     return {
@@ -1337,6 +1538,48 @@ export function gitPush(
       lines: [{ text: `fatal: '${remoteName}' does not appear to be a git repository`, tone: 'error' }],
       exitCode: 128,
       action: 'push',
+    };
+  }
+
+  // --delete <branch> または :<branch> によるリモートブランチ削除
+  if (options.deleteBranch) {
+    const delName = options.deleteBranch;
+    if (delName === state.defaultBranch) {
+      return {
+        state,
+        lines: [
+          {
+            text: `error: remote rejected deletion of default branch '${delName}'（保護されたデフォルトブランチは削除できません）`,
+            tone: 'error',
+          },
+        ],
+        exitCode: 1,
+        action: 'push',
+      };
+    }
+    if (!state.remote.branches[delName]) {
+      return {
+        state,
+        lines: [{ text: `error: unable to delete '${delName}': remote ref does not exist`, tone: 'error' }],
+        exitCode: 1,
+        action: 'push',
+      };
+    }
+    const next = cloneRepoState(state);
+    delete next.remote.branches[delName];
+    delete next.remoteTracking[delName];
+    if (!next.deletedRemoteBranches.includes(delName)) {
+      next.deletedRemoteBranches.push(delName);
+    }
+    return {
+      state: next,
+      lines: [
+        { text: `To https://github.com/${next.owner}/${next.repoName}.git`, tone: 'muted' },
+        { text: ` - [deleted]         ${delName}`, tone: 'success' },
+      ],
+      exitCode: 0,
+      action: 'push',
+      meta: { deletedRemoteBranch: delName },
     };
   }
 
@@ -1440,24 +1683,53 @@ export function gitPush(
     };
   }
 
-  // リモート側に自分のローカルに無いコミットがある場合は non-fast-forward reject
+  let didForceUpdate = false;
+  let usedForceWithLease = false;
+
+  // リモート側に自分のローカルに無いコミットがある場合は non-fast-forward 判定
   if (remoteHash) {
     const mergedCommits = { ...state.remote.commits, ...state.commits };
     if (!isAncestor(mergedCommits, remoteHash, localHash)) {
-      return {
-        state,
-        lines: [
-          { text: `To https://github.com/${state.owner}/${state.repoName}.git`, tone: 'muted' },
-          { text: ` ! [rejected]        ${branch} -> ${branch} (fetch first)`, tone: 'error' },
-          { text: 'error: failed to push some refs to origin', tone: 'error' },
-          {
-            text: `hint: リモートに新しい変更があります。先に "git pull origin ${branch}" を実行してください。`,
-            tone: 'warning',
-          },
-        ],
-        exitCode: 1,
-        action: 'push',
-      };
+      if (options.forceWithLease) {
+        const expectedTracking = state.remoteTracking[branch];
+        if (expectedTracking !== remoteHash) {
+          return {
+            state,
+            lines: [
+              { text: `To https://github.com/${state.owner}/${state.repoName}.git`, tone: 'muted' },
+              { text: ` ! [rejected]        ${branch} -> ${branch} (stale info)`, tone: 'error' },
+              {
+                text: 'hint: リモートブランチが他の変更で更新されています（lease不一致）。先に "git fetch" で最新を確認してください。',
+                tone: 'warning',
+              },
+            ],
+            exitCode: 1,
+            action: 'push',
+          };
+        }
+        didForceUpdate = true;
+        usedForceWithLease = true;
+      } else if (options.force) {
+        didForceUpdate = true;
+      } else {
+        return {
+          state,
+          lines: [
+            { text: `To https://github.com/${state.owner}/${state.repoName}.git`, tone: 'muted' },
+            { text: ` ! [rejected]        ${branch} -> ${branch} (fetch first)`, tone: 'error' },
+            { text: 'error: failed to push some refs to origin', tone: 'error' },
+            {
+              text:
+                branch === state.defaultBranch
+                  ? `hint: リモートに新しい変更があります。先に "git pull origin ${branch}" を実行してください。`
+                  : `hint: 履歴が分岐または rebase されています。作業ブランチを更新するには "git push --force-with-lease origin ${branch}"（または "git pull origin ${branch}"）を使用してください。`,
+              tone: 'warning',
+            },
+          ],
+          exitCode: 1,
+          action: 'push',
+        };
+      }
     }
   }
 
@@ -1465,6 +1737,9 @@ export function gitPush(
   copyReachableCommits(next.commits, next.remote.commits, localHash);
   next.remote.branches[branch] = localHash;
   next.remoteTracking[branch] = localHash;
+  if (didForceUpdate && !next.forcePushedBranches.includes(branch)) {
+    next.forcePushedBranches.push(branch);
+  }
 
   // 該当ブランチのOpenなPRがあれば「追加コミットPush」イベントをタイムラインに追記
   const openPr = next.remote.pullRequests.find(
@@ -1477,7 +1752,9 @@ export function gitPush(
       type: 'commit_pushed',
       author: headCommit.author,
       authorRole: '開発者',
-      body: `新しいコミットを Push しました: ${headCommit.message}`,
+      body: didForceUpdate
+        ? `履歴を整理して強制Push（${usedForceWithLease ? '--force-with-lease' : '--force'}）しました: ${headCommit.message}`
+        : `新しいコミットを Push しました: ${headCommit.message}`,
       timestamp: nextTimestamp(next),
       commitHash: localHash,
     });
@@ -1486,10 +1763,15 @@ export function gitPush(
   const lines: TerminalLine[] = [
     { text: `To https://github.com/${next.owner}/${next.repoName}.git`, tone: 'muted' },
     remoteHash
-      ? {
-          text: `   ${shortHash(remoteHash)}..${shortHash(localHash)}  ${branch} -> ${branch}`,
-          tone: 'success',
-        }
+      ? didForceUpdate
+        ? {
+            text: ` + ${shortHash(remoteHash)}...${shortHash(localHash)} ${branch} -> ${branch} (forced update)`,
+            tone: 'warning',
+          }
+        : {
+            text: `   ${shortHash(remoteHash)}..${shortHash(localHash)}  ${branch} -> ${branch}`,
+            tone: 'success',
+          }
       : { text: ` * [new branch]      ${branch} -> ${branch}`, tone: 'success' },
   ];
 
@@ -1505,15 +1787,20 @@ export function gitPush(
     lines,
     exitCode: 0,
     action: 'push',
-    meta: { branch, commitHash: localHash },
+    meta: {
+      branch,
+      commitHash: localHash,
+      forcePush: didForceUpdate,
+      forceWithLease: usedForceWithLease,
+    },
   };
 }
 
-/** git diff / git diff --staged / git diff <refA> <refB> 実装 */
+/** git diff / git diff --staged / git diff --stat / git diff <refA> <refB> 実装 */
 export function gitDiff(
   state: GitRepoState,
   staged: boolean,
-  options: { refA?: string; refB?: string; filePath?: string } = {},
+  options: { refA?: string; refB?: string; filePath?: string; stat?: boolean } = {},
 ): CommandExecutionResult {
   let diffs: FileDiff[];
   if (options.refA && options.refB) {
@@ -1550,6 +1837,28 @@ export function gitDiff(
       exitCode: 0,
       action: 'diff',
     };
+  }
+
+  if (options.stat) {
+    const lines: TerminalLine[] = [];
+    let totalAdd = 0;
+    let totalDel = 0;
+    for (const d of diffs) {
+      totalAdd += d.additions;
+      totalDel += d.deletions;
+      const total = d.additions + d.deletions;
+      const plusBar = '+'.repeat(Math.min(12, d.additions));
+      const minusBar = '-'.repeat(Math.min(12, d.deletions));
+      lines.push({
+        text: ` ${d.filePath.padEnd(24, ' ')} | ${String(total).padStart(3, ' ')} ${plusBar}${minusBar}`,
+        tone: d.additions >= d.deletions ? 'diff-add' : 'diff-del',
+      });
+    }
+    lines.push({
+      text: ` ${diffs.length} file(s) changed, ${totalAdd} insertion(s)(+), ${totalDel} deletion(s)(-)`,
+      tone: 'muted',
+    });
+    return { state, lines, exitCode: 0, action: 'diff' };
   }
 
   const lines: TerminalLine[] = [];
@@ -1607,10 +1916,18 @@ export function getRefsByCommit(state: GitRepoState): Map<string, string[]> {
   return map;
 }
 
-/** git log 実装（--oneline / --all / --graph / --stat / -n 対応） */
+/** git log 実装（--oneline / --all / --graph / --stat / --grep / --author / -n 対応） */
 export function gitLog(
   state: GitRepoState,
-  options: { oneline?: boolean; all?: boolean; graph?: boolean; stat?: boolean; limit?: number } = {},
+  options: {
+    oneline?: boolean;
+    all?: boolean;
+    graph?: boolean;
+    stat?: boolean;
+    limit?: number;
+    grep?: string;
+    author?: string;
+  } = {},
 ): CommandExecutionResult {
   const startHashes = options.all
     ? [
@@ -1620,8 +1937,26 @@ export function gitLog(
       ]
     : [getHeadCommitHash(state)];
 
-  const allCommits = collectCommitsSorted(state.commits, startHashes);
+  let allCommits = collectCommitsSorted(state.commits, startHashes);
+  if (options.grep) {
+    const q = options.grep.toLowerCase();
+    allCommits = allCommits.filter((c) => c.message.toLowerCase().includes(q));
+  }
+  if (options.author) {
+    const a = options.author.toLowerCase();
+    allCommits = allCommits.filter((c) => c.author.toLowerCase().includes(a));
+  }
+
   const commits = options.limit ? allCommits.slice(0, options.limit) : allCommits;
+  if (commits.length === 0) {
+    return {
+      state,
+      lines: [{ text: '(条件に一致するコミットはありません)', tone: 'muted' }],
+      exitCode: 0,
+      action: 'log',
+    };
+  }
+
   const refsMap = getRefsByCommit(state);
   const lines: TerminalLine[] = [];
 
@@ -1895,6 +2230,7 @@ export function mergePullRequest(
   pr.status = 'merged';
   pr.reviewState = 'approved';
   pr.mergeCommitHash = mergeHash;
+  pr.mergeStrategy = strategy;
   pr.events.push({
     id: `evt-${next.historyCounter}-${pr.events.length + 1}`,
     type: 'merged',
