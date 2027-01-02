@@ -231,6 +231,7 @@ export function RepositoryWorkspace({
               onSaveFile={onSaveFile}
               onDeleteFile={onDeleteFile}
               onSwitchBranch={onSwitchBranch}
+              onExecuteCommand={onExecuteCommand}
             />
           )}
           {activeTab === 'pulls' && (
@@ -251,6 +252,7 @@ export function RepositoryWorkspace({
             <CommitsTab
               repoState={repoState}
               onInsertTerminalText={handleInsertTerminalText}
+              onExecuteCommand={onExecuteCommand}
             />
           )}
         </section>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Code2,
@@ -57,6 +57,13 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         keywords: ['移動', '改名', 'リネーム', '削除', '消す', '追跡解除'],
       },
       {
+        command: 'git clean -n / git clean -f [-x]',
+        summary: '作業ツリー内の未追跡（Untracked）ファイルを掃除します。必ず先に -n（ドライラン）で削除対象を確認してから -f で実行します。',
+        example: 'git clean -n && git clean -f',
+        tip: '-x を付けると .gitignore 対象のファイルも削除します。誤削除防止に -n 確認が鉄則です。',
+        keywords: ['掃除', 'ゴミ', '削除', '未追跡', 'ドライラン', 'クリーン'],
+      },
+      {
         command: '.gitignore',
         summary: 'ログファイル（*.log）や秘密環境変数（.env）などをGitの追跡対象から自動除外するルールファイルです。',
         example: '*.log / .env / dist/',
@@ -70,16 +77,24 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
     label: 'ブランチ・統合',
     entries: [
       {
-        command: 'git switch -c <ブランチ名> / git switch <ブランチ名>',
-        summary: '新しいブランチの作成＆切り替え（-c）や既存ブランチへの移動を行います。',
-        example: 'git switch -c feature/greeting',
-        keywords: ['ブランチ作成', '切り替え', 'checkout'],
+        command: 'git switch -c <ブランチ名> / - / --detach <参照>',
+        summary: 'ブランチの作成＆切替（-c）、直前ブランチへの往復（-）、特定コミットやタグへの detached HEAD 移動（--detach）を行います。',
+        example: 'git switch -c feature/greeting / git switch -',
+        keywords: ['ブランチ作成', '切り替え', 'checkout', '直前', '往復', 'detach'],
       },
       {
-        command: 'git merge <ブランチ名> / git merge --abort',
-        summary: '指定ブランチを現在ブランチへ統合します。コンフリクト中に --abort するとマージ開始前へ安全に戻せます。',
-        example: 'git merge feature/greeting',
-        keywords: ['統合', '合流', '戻す', '中止', 'キャンセル', '競合', 'コンフリクト'],
+        command: 'git branch [-a | -m <新名> | -d / -D <ブランチ名>]',
+        summary: 'ブランチ一覧表示、名前変更（-m）、マージ済み削除（-d）、未マージ強制削除（-D）を行います。',
+        example: 'git branch -m feature/login && git branch -D spike/old',
+        tip: '安全のため通常は -d を使い、実験ブランチを破棄するときだけ -D を使います。',
+        keywords: ['削除', '一覧', '片付け', '消す', '改名', 'リネーム', '強制削除'],
+      },
+      {
+        command: 'git merge [--squash | --no-ff | --abort] <ブランチ>',
+        summary: '指定ブランチを統合します。--squash で複数コミットを1件分へ圧縮、--no-ff で明示的マージコミットを作成、--abort で競合を中止します。',
+        example: 'git merge --squash feature/wip',
+        tip: '--squash 後は変更がステージされた状態で止まるため、git commit で仕上げます。',
+        keywords: ['統合', '合流', '圧縮', 'まとめる', '戻す', '中止', 'キャンセル', '競合', 'コンフリクト'],
       },
       {
         command: 'git rebase <ベースブランチ>',
@@ -93,12 +108,6 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         summary: '別ブランチの特定の1コミットだけを現在のブランチへピンポイントで取り込みます。',
         example: 'git cherry-pick a1b2c3d',
         keywords: ['移植', 'バックポート', 'ピンポイント', '取り込む'],
-      },
-      {
-        command: 'git branch [-a | -d <ブランチ名>]',
-        summary: 'ブランチ一覧を表示します。-d でマージ済みの不要ブランチを綺麗に削除できます。',
-        example: 'git branch -d hotfix/tax-rate',
-        keywords: ['削除', '一覧', '片付け', '消す'],
       },
     ],
   },
@@ -150,16 +159,29 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
     label: '調査・差分',
     entries: [
       {
-        command: 'git diff [--staged | refA refB]',
-        summary: '未ステージ差分・ステージ済み差分・任意の2コミット間の差分を確認します。',
-        example: 'git diff main feature/auth',
-        keywords: ['比較', '変更確認', '差分'],
+        command: 'git bisect start / bad / good <参照> / reset',
+        summary: '正常（good）と異常（bad）の境界を二分探索し、バグが最初に混入した原因コミットを最速 O(log N) で特定します。',
+        example: 'git bisect start HEAD v1.0.0 → good/bad → git bisect reset',
+        tip: '原因コミット特定後は必ず git bisect reset で元のブランチへ戻りましょう。',
+        keywords: ['二分探索', 'バグ探し', '原因特定', 'デバッグ', '障害調査', '探索'],
       },
       {
-        command: 'git log [--oneline] [--graph] [--all] [--stat]',
-        summary: 'コミット履歴を表示します。--stat を付けると各コミットの変更ファイル一覧も確認できます。',
-        example: 'git log --oneline --graph --all',
-        keywords: ['履歴', 'グラフ', '一覧'],
+        command: 'git grep [-i] "<パターン>"',
+        summary: 'リポジトリ内の追跡ファイル全体を高速に横断検索し、一致したファイル名と行番号を表示します（-i で大文字小文字を無視）。',
+        example: 'git grep "legacyApi" / git grep -i "token"',
+        keywords: ['横断検索', '検索', '探す', '文字列', '一括調査'],
+      },
+      {
+        command: 'git diff [--staged | --stat | refA refB]',
+        summary: '未ステージ差分・ステージ済み差分・変更統計（--stat）・任意の2コミット間の差分を確認します。',
+        example: 'git diff --stat / git diff main feature/auth',
+        keywords: ['比較', '変更確認', '差分', '統計'],
+      },
+      {
+        command: 'git log [--oneline] [--graph] [--all] [--stat] [--grep=語] [--author=名]',
+        summary: 'コミット履歴を表示します。--grep や --author で特定メッセージや作成者だけに絞り込めます。',
+        example: 'git log --oneline --grep="fix" --author="bot"',
+        keywords: ['履歴', 'グラフ', '一覧', '検索', '絞り込み'],
       },
       {
         command: 'git show <コミット | タグ>',
@@ -181,10 +203,17 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
     label: 'リモート・タグ',
     entries: [
       {
-        command: 'git push -u origin <ブランチ名> [--force]',
-        summary: 'ローカルブランチをリモート（origin）へ送信します。rebase後の更新には --force が必要な場合があります。',
-        example: 'git push -u origin feature/api-path',
-        keywords: ['送信', 'アップロード', '公開', '強制'],
+        command: 'git push -u origin <ブランチ> [--force-with-lease]',
+        summary: 'ローカルブランチをリモート（origin）へ送信します。rebase後の更新には他人のPushを上書きしない --force-with-lease が安全です。',
+        example: 'git push --force-with-lease origin feature/ui',
+        tip: '素の --force は他者の最新コミットを消す恐れがあるため、現場では --force-with-lease を推奨します。',
+        keywords: ['送信', 'アップロード', '公開', '強制', '強制Push', '安全Push', 'リース'],
+      },
+      {
+        command: 'git push origin --delete <ブランチ名>',
+        summary: 'マージが終わって不要になったリモートブランチを origin から削除してクリーンに保ちます。',
+        example: 'git push origin --delete feature/dark-button',
+        keywords: ['リモート削除', 'ブランチ削除', '片付け', '消す'],
       },
       {
         command: 'git fetch [origin]',
@@ -193,15 +222,15 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         keywords: ['取得', '同期', '確認'],
       },
       {
-        command: 'git pull origin <ブランチ名>',
-        summary: 'リモートの最新変更を取得して現在ブランチへ統合します。競合時はエディタで解消してコミットします。',
-        example: 'git pull origin main',
-        keywords: ['同期', '取り込む', '最新化', 'コンフリクト', '競合'],
+        command: 'git pull [--rebase] origin <ブランチ名>',
+        summary: 'リモートの最新変更を取得して現在ブランチへ統合します。--rebase を付けると不要なマージコミットを作らず直線履歴を保てます。',
+        example: 'git pull --rebase origin main',
+        keywords: ['同期', '取り込む', '最新化', 'コンフリクト', '競合', '一直線', 'リベース'],
       },
       {
         command: 'git tag <タグ名> / git push origin <タグ名>',
         summary: 'リリースバージョンの目印（タグ）を付与し、リモートへ公開します。--tags で全タグ一括Pushも可能です。',
-        example: 'git tag v2.0.0 && git push origin v2.0.0',
+        example: 'git tag v4.0.0 && git push origin v4.0.0',
         keywords: ['リリース', '出荷', 'バージョン', '公開'],
       },
     ],
@@ -218,10 +247,10 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
       },
       {
         command: '管理者ロール（レビューで守る側）',
-        summary: '必ず Files changed タブで行番号付き差分を確認し、秘密鍵の直書き・XSS（innerHTML）・計算バグ・重要ファイル削除を見抜きます。',
-        example: '安全なら Merge / 修正可能なら Request changes / 不要なら Close PR',
+        summary: '必ず Files changed タブ（Unified / Split 左右比較対応）で行番号付き差分を確認し、秘密鍵・SQLi・XSS・計算バグ・重要ファイル削除を見抜きます。',
+        example: '安全なら Merge/Squash / 修正可能なら Request changes / 不要なら Close PR',
         tip: 'マージ方式は通常の Merge commit と 1コミットへまとめる Squash and merge を選べます。',
-        keywords: ['管理者', 'レビュー', '秘密鍵', 'セキュリティ', 'XSS', 'Squash'],
+        keywords: ['管理者', 'レビュー', '秘密鍵', 'セキュリティ', 'SQL', 'XSS', 'Squash', '左右比較'],
       },
       {
         command: 'コンフリクト解消手順',
@@ -237,10 +266,20 @@ interface CommandGuideModalProps {
   onClose: () => void;
 }
 
-/** いつでも無料で開ける日本語Gitコマンド図鑑モーダル（リアルタイム検索対応・ヒント使用回数にはカウントされない） */
+/** いつでも無料で開ける日本語Gitコマンド図鑑モーダル（リアルタイム検索・Esc終了対応・ヒント使用回数にはカウントされない） */
 export function CommandGuideModal({ onClose }: CommandGuideModalProps) {
   const [activeCategory, setActiveCategory] = useState<string>('basics');
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const trimmedQuery = query.trim().toLowerCase();
 
@@ -289,14 +328,19 @@ export function CommandGuideModal({ onClose }: CommandGuideModalProps) {
               閲覧しても★評価は減りません
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="コマンド図鑑を閉じる"
-            className="rounded-md p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:inline font-mono text-[10px] text-[#8b949e]">
+              Esc で閉じる
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="コマンド図鑑を閉じる"
+              className="rounded-md p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* キーワード検索入力 */}
@@ -308,7 +352,7 @@ export function CommandGuideModal({ onClose }: CommandGuideModalProps) {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="キーワード検索（例: rebase, reflog, 戻す, 秘密鍵, .gitignore）"
+              placeholder="キーワード検索（例: bisect, grep, force-with-lease, 戻す, 掃除, SQL）"
               className="w-full rounded-md border border-[#30363d] bg-[#0d1117] py-1.5 pl-8 pr-8 text-xs text-[#e6edf3] placeholder:text-[#6e7681] focus:border-[#58a6ff] focus:outline-none"
             />
             {query && (

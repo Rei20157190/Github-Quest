@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bug,
   Check,
   ChevronDown,
   Code2,
@@ -29,6 +30,7 @@ interface CodeTabProps {
   onSaveFile: (filePath: string, content: string) => void;
   onDeleteFile: (filePath: string) => void;
   onSwitchBranch: (branchName: string) => void;
+  onExecuteCommand?: (command: string) => void;
 }
 
 /**
@@ -87,6 +89,7 @@ export function CodeTab({
   onSaveFile,
   onDeleteFile,
   onSwitchBranch,
+  onExecuteCommand,
 }: CodeTabProps) {
   const files = useMemo(() => Object.keys(repoState.workingDir).sort(), [repoState.workingDir]);
   const [selectedFile, setSelectedFile] = useState<string>(() => files[0] ?? '');
@@ -103,6 +106,7 @@ export function CodeTab({
   const headHash = getHeadCommitHash(repoState);
   const headCommit = repoState.commits[headHash];
   const branchNames = Object.keys(repoState.branches).sort();
+  const bisect = repoState.bisectState;
 
   // 選択中ファイルが存在しない場合やコンフリクト発生時は自動的に適切なファイルを選択
   const activeFile = useMemo(() => {
@@ -206,6 +210,62 @@ export function CodeTab({
 
   return (
     <div className="space-y-3">
+      {/* git bisect 二分探索ライブコントロールバー（ソースコードを見ながら即 good/bad 判定できる） */}
+      {bisect && (
+        <div
+          id="code-bisect-banner"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#d29922]/50 bg-[#d29922]/15 px-3.5 py-2.5 text-xs"
+        >
+          <div className="flex items-start gap-2">
+            <Bug className="mt-0.5 h-4 w-4 shrink-0 text-[#f2cc60]" />
+            <div>
+              <div className="font-bold text-[#f2cc60]">
+                {bisect.foundBadHash
+                  ? `🎯 原因コミット特定完了: ${shortHash(bisect.foundBadHash)}`
+                  : `BISECT 二分探索中（候補残り ${Math.max(0, bisect.candidates.length)} コミット）`}
+              </div>
+              <div className="text-[11px] text-[#e6edf3]">
+                現在の調査対象:{' '}
+                <code className="font-mono text-[#79c0ff]">{shortHash(headHash)}</code>
+                {headCommit ? ` — ${headCommit.message}` : ''}
+              </div>
+            </div>
+          </div>
+          {onExecuteCommand && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!bisect.foundBadHash && (
+                <>
+                  <button
+                    id="code-bisect-good-btn"
+                    type="button"
+                    onClick={() => onExecuteCommand('git bisect good')}
+                    className="rounded border border-[#3fb950]/50 bg-[#238636]/25 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#56d364] hover:bg-[#238636]/40 transition-colors"
+                  >
+                    bisect good
+                  </button>
+                  <button
+                    id="code-bisect-bad-btn"
+                    type="button"
+                    onClick={() => onExecuteCommand('git bisect bad')}
+                    className="rounded border border-[#f85149]/50 bg-[#da3633]/25 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#ff7b72] hover:bg-[#da3633]/40 transition-colors"
+                  >
+                    bisect bad
+                  </button>
+                </>
+              )}
+              <button
+                id="code-bisect-reset-btn"
+                type="button"
+                onClick={() => onExecuteCommand('git bisect reset')}
+                className="rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#e6edf3] hover:bg-[#30363d] transition-colors"
+              >
+                bisect reset
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ブランチ選択 & リポジトリ状態バー */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">

@@ -1,10 +1,55 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, FileCode2 } from 'lucide-react';
-import type { FileDiff } from '../git/index.ts';
+import {
+  ChevronDown,
+  ChevronRight,
+  Columns2,
+  FileCode2,
+  Rows2,
+} from 'lucide-react';
+import type { DiffLine, FileDiff } from '../git/index.ts';
 
 interface UnifiedDiffViewerProps {
   diffs: FileDiff[];
   emptyMessage?: string;
+}
+
+interface SplitDiffRow {
+  left: DiffLine | null;
+  right: DiffLine | null;
+}
+
+/** 連続する削除行ブロックと追加行ブロックを左右ペアへ整列させる */
+function buildSplitRows(lines: DiffLine[]): SplitDiffRow[] {
+  const rows: SplitDiffRow[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.type === 'context') {
+      rows.push({ left: line, right: line });
+      i++;
+      continue;
+    }
+
+    const dels: DiffLine[] = [];
+    const adds: DiffLine[] = [];
+    while (i < lines.length && lines[i].type === 'del') {
+      dels.push(lines[i++]);
+    }
+    while (i < lines.length && lines[i].type === 'add') {
+      adds.push(lines[i++]);
+    }
+
+    const maxLen = Math.max(dels.length, adds.length);
+    for (let k = 0; k < maxLen; k++) {
+      rows.push({
+        left: dels[k] ?? null,
+        right: adds[k] ?? null,
+      });
+    }
+  }
+
+  return rows;
 }
 
 /** 変更行数の比率をGitHub風の5マスブロックで可視化する */
@@ -32,12 +77,13 @@ function DiffStatBlocks({ additions, deletions }: { additions: number; deletions
   );
 }
 
-/** GitHubの Files changed と同等の行番号付き Unified Diff ビューア */
+/** GitHub の Files changed と同等の行番号付き Diff ビューア（Unified / Split 並べて比較対応） */
 export function UnifiedDiffViewer({
   diffs,
   emptyMessage = '表示するファイル差分はありません。',
 }: UnifiedDiffViewerProps) {
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
+  const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
 
   if (diffs.length === 0) {
     return (
@@ -49,25 +95,78 @@ export function UnifiedDiffViewer({
 
   const totalAdditions = diffs.reduce((acc, d) => acc + d.additions, 0);
   const totalDeletions = diffs.reduce((acc, d) => acc + d.deletions, 0);
+  const allCollapsed = diffs.every((d) => Boolean(collapsedFiles[d.filePath]));
 
   const toggleCollapse = (filePath: string) => {
     setCollapsedFiles((prev) => ({ ...prev, [filePath]: !prev[filePath] }));
   };
 
+  const toggleAllCollapsed = () => {
+    if (allCollapsed) {
+      setCollapsedFiles({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const d of diffs) next[d.filePath] = true;
+      setCollapsedFiles(next);
+    }
+  };
+
   return (
     <div className="space-y-3">
-      {/* 変更ファイルサマリーバー */}
+      {/* 変更ファイルサマリー＆Unified/Split切替バー */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#30363d] bg-[#161b22] px-3.5 py-2 text-xs text-[#8b949e]">
-        <div>
-          <span className="font-semibold text-[#e6edf3]">{diffs.length}</span> 件のファイルを変更
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div>
+            <span className="font-semibold text-[#e6edf3]">{diffs.length}</span> 件のファイルを変更
+          </div>
+          <div className="flex items-center gap-1.5 font-mono">
+            <span className="font-semibold text-[#3fb950]">+{totalAdditions}</span>
+            <span className="font-semibold text-[#f85149]">-{totalDeletions}</span>
+          </div>
         </div>
-        <div className="flex items-center gap-2 font-mono">
-          <span className="font-semibold text-[#3fb950]">+{totalAdditions}</span>
-          <span className="font-semibold text-[#f85149]">-{totalDeletions}</span>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {diffs.length >= 2 && (
+            <button
+              type="button"
+              onClick={toggleAllCollapsed}
+              className="rounded border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-[11px] text-[#8b949e] hover:text-[#e6edf3] transition-colors"
+            >
+              {allCollapsed ? 'すべて展開' : 'すべて折りたたむ'}
+            </button>
+          )}
+          <div className="inline-flex rounded-md border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
+            <button
+              id="diff-view-unified-btn"
+              type="button"
+              onClick={() => setViewMode('unified')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                viewMode === 'unified'
+                  ? 'bg-[#21262d] text-[#e6edf3]'
+                  : 'text-[#8b949e] hover:text-[#e6edf3]'
+              }`}
+            >
+              <Rows2 className="h-3 w-3" />
+              <span>Unified</span>
+            </button>
+            <button
+              id="diff-view-split-btn"
+              type="button"
+              onClick={() => setViewMode('split')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                viewMode === 'split'
+                  ? 'bg-[#21262d] text-[#79c0ff]'
+                  : 'text-[#8b949e] hover:text-[#e6edf3]'
+              }`}
+            >
+              <Columns2 className="h-3 w-3" />
+              <span>Split</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* ファイルごとの Unified Diff カード */}
+      {/* ファイルごとの Diff カード */}
       {diffs.map((fileDiff) => {
         const isCollapsed = Boolean(collapsedFiles[fileDiff.filePath]);
         const statusLabel =
@@ -98,7 +197,9 @@ export function UnifiedDiffViewer({
                 <span className="truncate font-mono text-xs font-medium text-[#e6edf3]">
                   {fileDiff.filePath}
                 </span>
-                <span className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${statusLabel.cls}`}>
+                <span
+                  className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] font-semibold ${statusLabel.cls}`}
+                >
                   {statusLabel.text}
                 </span>
               </div>
@@ -109,14 +210,18 @@ export function UnifiedDiffViewer({
               </div>
             </button>
 
-            {/* Unified Diff 本体 */}
+            {/* Diff 本体（Unified または Split 並べて比較） */}
             {!isCollapsed && (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse font-mono text-xs leading-5">
                   <tbody>
-                    {fileDiff.hunks.map((hunk, hIdx) => (
-                      <HunkRows key={`${fileDiff.filePath}-${hIdx}`} hunk={hunk} />
-                    ))}
+                    {fileDiff.hunks.map((hunk, hIdx) =>
+                      viewMode === 'split' ? (
+                        <SplitHunkRows key={`${fileDiff.filePath}-${hIdx}`} hunk={hunk} />
+                      ) : (
+                        <UnifiedHunkRows key={`${fileDiff.filePath}-${hIdx}`} hunk={hunk} />
+                      ),
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -128,7 +233,7 @@ export function UnifiedDiffViewer({
   );
 }
 
-function HunkRows({ hunk }: { hunk: FileDiff['hunks'][number] }) {
+function UnifiedHunkRows({ hunk }: { hunk: FileDiff['hunks'][number] }) {
   return (
     <>
       <tr className="bg-[#388bfd]/12 text-[#8b949e]">
@@ -182,6 +287,67 @@ function HunkRows({ hunk }: { hunk: FileDiff['hunks'][number] }) {
               {marker}
             </td>
             <td className={`whitespace-pre pr-4 py-0.5 ${textCls}`}>{line.content}</td>
+          </tr>
+        );
+      })}
+    </>
+  );
+}
+
+function SplitHunkRows({ hunk }: { hunk: FileDiff['hunks'][number] }) {
+  const pairs = buildSplitRows(hunk.lines);
+
+  return (
+    <>
+      <tr className="bg-[#388bfd]/12 text-[#79c0ff]">
+        <td colSpan={4} className="px-3 py-0.5 text-[11px]">
+          {hunk.header}
+        </td>
+      </tr>
+      {pairs.map((pair, idx) => {
+        const leftIsDel = pair.left?.type === 'del';
+        const rightIsAdd = pair.right?.type === 'add';
+        const leftBg = !pair.left
+          ? 'bg-[#161b22]/70'
+          : leftIsDel
+            ? 'bg-[#f85149]/15'
+            : 'bg-transparent';
+        const rightBg = !pair.right
+          ? 'bg-[#161b22]/70'
+          : rightIsAdd
+            ? 'bg-[#2ea043]/15'
+            : 'bg-transparent';
+
+        return (
+          <tr key={idx}>
+            <td
+              className={`w-9 select-none border-r border-[#21262d] px-1.5 py-0.5 text-right text-[11px] ${
+                leftIsDel ? 'bg-[#f85149]/25 text-[#ff7b72]' : 'text-[#6e7681]'
+              }`}
+            >
+              {pair.left?.oldLine ?? ''}
+            </td>
+            <td
+              className={`w-1/2 border-r border-[#30363d] whitespace-pre px-2 py-0.5 ${leftBg} ${
+                leftIsDel ? 'text-[#ffdcd7]' : 'text-[#c9d1d9]'
+              }`}
+            >
+              {pair.left ? `${leftIsDel ? '- ' : '  '}${pair.left.content}` : ''}
+            </td>
+            <td
+              className={`w-9 select-none border-r border-[#21262d] px-1.5 py-0.5 text-right text-[11px] ${
+                rightIsAdd ? 'bg-[#2ea043]/25 text-[#56d364]' : 'text-[#6e7681]'
+              }`}
+            >
+              {pair.right?.newLine ?? ''}
+            </td>
+            <td
+              className={`w-1/2 whitespace-pre px-2 py-0.5 ${rightBg} ${
+                rightIsAdd ? 'text-[#e6edf3]' : 'text-[#c9d1d9]'
+              }`}
+            >
+              {pair.right ? `${rightIsAdd ? '+ ' : '  '}${pair.right.content}` : ''}
+            </td>
           </tr>
         );
       })}

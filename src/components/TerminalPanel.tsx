@@ -66,6 +66,9 @@ const GIT_SUBCOMMANDS = [
   'blame',
   'mv',
   'rm',
+  'bisect',
+  'clean',
+  'grep',
 ];
 
 /** Git CLI風の出力・履歴・Tab補完・クイック入力チップを備えた疑似ターミナル */

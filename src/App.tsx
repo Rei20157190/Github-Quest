@@ -128,7 +128,7 @@ function buildSandboxWelcomeEntries(): TerminalEntry[] {
 
 /**
  * GitRole Quest メインアプリケーション。
- * 全7ワールド（28ステージ）・フリー演習サンドボックス・GitHub風ワークスペース・Botイベント・14実績・検索対応コマンド図鑑を統合する。
+ * 全9ワールド（36ステージ）・フリー演習サンドボックス・GitHub風ワークスペース・Botイベント・20実績・検索対応コマンド図鑑を統合する。
  */
 export default function App() {
   const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
@@ -154,6 +154,29 @@ export default function App() {
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
+
+  // グローバルキーボードショートカット（? キーでコマンド図鑑を開閉）
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setGuideOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
 
   const cancelPendingBot = useCallback(() => {
     if (botTimerRef.current !== null) {
@@ -1009,10 +1032,14 @@ export default function App() {
               id="header-command-guide-btn"
               type="button"
               onClick={() => setGuideOpen(true)}
+              title="Git コマンド図鑑を開く（キーボードショートカット: ?）"
               className="inline-flex items-center gap-1.5 rounded-full border border-[#30363d] bg-[#161b22] px-2.5 py-1 text-[#79c0ff] hover:border-[#58a6ff] transition-colors"
             >
               <BookOpen className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">コマンド図鑑</span>
+              <kbd className="hidden md:inline-block rounded border border-[#30363d] bg-[#0d1117] px-1 text-[10px] font-mono text-[#8b949e]">
+                ?
+              </kbd>
             </button>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[#30363d] bg-[#161b22] px-3 py-1">
               <Award className="h-3.5 w-3.5 text-[#e3b341]" />

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { ArrowRight, Award, Map, Star, Terminal, Trophy, X } from 'lucide-react';
 import type { AchievementStatus, RankInfo } from '../game/progression.ts';
 import type { StageDefinition } from '../game/stages.ts';
@@ -33,6 +34,16 @@ export function StageClearModal({
   onBackToMap,
   onClose,
 }: StageClearModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div
       role="dialog"
