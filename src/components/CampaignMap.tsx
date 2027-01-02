@@ -66,6 +66,8 @@ const WORLD_META: Record<number, { branch: string; shortTitle: string }> = {
   7: { branch: 'ch-07/team-strategy', shortTitle: '上級チーム戦略' },
   8: { branch: 'ch-08/bisect-control', shortTitle: 'バグ探索と制御' },
   9: { branch: 'ch-09/enterprise', shortTitle: 'チーム運用総合' },
+  10: { branch: 'ch-10/issues-workflow', shortTitle: 'Issue駆動・運用' },
+  11: { branch: 'ch-11/incident-ops', shortTitle: '障害・ミス復旧' },
 };
 
 const ROLE_DOT_COLOR: Record<PlayerRole, string> = {
@@ -243,7 +245,7 @@ export function CampaignMap({
             <span className="text-[#c9d1d9]">main</span>
             <span className="text-[#484f58]">·</span>
             <span className="tabular-nums">
-              全{WORLDS.length}ワールド・{STAGES.length}ステージ（1-1〜9-4）
+              全{WORLDS.length}ワールド・{STAGES.length}ステージ（1-1〜11-4）
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#e6edf3]">
@@ -342,8 +344,8 @@ export function CampaignMap({
             </div>
 
             <div className="rounded-md border border-[#21262d] bg-[#010409]/70 p-2.5">
-              {/* ワールド番号列ヘッダー（1〜9） */}
-              <div className="grid grid-cols-9 gap-1.5 mb-1">
+              {/* ワールド番号列ヘッダー（1〜11） */}
+              <div className="grid grid-cols-11 gap-1 mb-1">
                 {WORLDS.map((w) => (
                   <button
                     key={w.id}
@@ -352,7 +354,7 @@ export function CampaignMap({
                       setSelectedWorldFilter((cur) => (cur === w.id ? 'all' : w.id))
                     }
                     title={`World ${w.id} で絞り込む`}
-                    className={`text-center font-mono text-[10px] tabular-nums transition-colors ${
+                    className={`text-center font-mono text-[9px] tabular-nums transition-colors ${
                       selectedWorldFilter === w.id
                         ? 'font-bold text-[#e6edf3]'
                         : 'text-[#6e7681] hover:text-[#c9d1d9]'
@@ -363,10 +365,10 @@ export function CampaignMap({
                 ))}
               </div>
 
-              {/* 4行（Step 1〜4）× 9列（World 1〜9） */}
-              <div className="space-y-1.5">
+              {/* 4行（Step 1〜4）× 11列（World 1〜11） */}
+              <div className="space-y-1">
                 {[0, 1, 2, 3].map((stepIdx) => (
-                  <div key={stepIdx} className="grid grid-cols-9 gap-1.5">
+                  <div key={stepIdx} className="grid grid-cols-11 gap-1">
                     {WORLDS.map((w) => {
                       const sid = w.stageIds[stepIdx];
                       const stg = getStageById(sid);
@@ -479,7 +481,7 @@ export function CampaignMap({
                   )}
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="font-mono text-[11px] text-[#6e7681] tabular-nums">
-                      0{w.id}
+                      {String(w.id).padStart(2, '0')}
                     </span>
                     <span className="truncate">{meta?.shortTitle ?? stripWorldPrefix(w.title)}</span>
                   </span>

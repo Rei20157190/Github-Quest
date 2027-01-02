@@ -899,7 +899,10 @@ export function PullRequestsTab({
       </div>
 
       {/* PR リスト本体 */}
-      <div className="overflow-hidden rounded-lg border border-[#30363d] bg-[#161b22]">
+      <div
+        id="pr-list-panel"
+        className="overflow-hidden rounded-lg border border-[#30363d] bg-[#161b22]"
+      >
         {filteredPrs.length === 0 ? (
           <div className="px-4 py-10 text-center space-y-2">
             <GitPullRequest className="mx-auto h-7 w-7 text-[#6e7681]" />

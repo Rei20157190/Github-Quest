@@ -122,10 +122,17 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
         keywords: ['修正', '誤字', 'やり直し', '書き換え', '上書き'],
       },
       {
-        command: 'git restore <ファイル> / git restore --staged <ファイル>',
-        summary: '未ステージの変更を元に戻す（restore）、または git add 済みのステージングだけを解除（--staged）します。',
-        example: 'git restore --staged secret.txt',
-        keywords: ['戻す', '元に戻す', '取り消し', 'キャンセル', '解除', 'やり直し', 'undo'],
+        command: 'git restore [--staged] [--source=<参照>] <ファイル>',
+        summary: '未ステージの変更取消、ステージ解除（--staged）、過去コミットやタグからの誤削除ファイル救出（--source=HEAD~1）を行います。',
+        example: 'git restore --source=HEAD~1 src/billing.ts',
+        tip: 'コミット済みで誤削除したファイルは git restore --source=HEAD~1 <パス> でいつでも復旧可能です！',
+        keywords: ['戻す', '元に戻す', '取り消し', '誤削除', '復旧', '救出', '復元', 'undo'],
+      },
+      {
+        command: 'git switch -c <新ブランチ> <コミットSHA>',
+        summary: '誤って git branch -D で削除したブランチを、git reflog に残る SHA から新しいブランチとして復活させます。',
+        example: 'git switch -c rescue/payment a1b2c3d',
+        keywords: ['ブランチ復活', '救出', '誤削除', 'reflog', '復旧'],
       },
       {
         command: 'git reset --soft / --mixed / --hard <参照>',
@@ -239,6 +246,13 @@ const GUIDE_CATEGORIES: GuideCategory[] = [
     id: 'review',
     label: 'PR・役割の心得',
     entries: [
+      {
+        command: 'Issues・トリアージ・Closes #N 連携',
+        summary: '作業前に Issue を確認・アサインし、重複には duplicate、情報不足には needs-repro を付けます。PR 本文に Closes #1 と書くとマージ時に自動クローズされます。',
+        example: 'Closes #1 / Fixes #1 / Resolves #1',
+        tip: '障害発生時はまず incident ラベルで Issue を起票し、復旧のタイムラインを残しましょう。',
+        keywords: ['Issue', 'イシュー', 'トリアージ', '重複', '自動クローズ', 'Closes', '障害'],
+      },
       {
         command: '開発者ロール（PRを送る側）',
         summary: 'main への直接マージ権限はありません。作業ブランチを Push して PR を作り、差し戻しがあれば同じブランチに追加コミット＆再 Push します。',

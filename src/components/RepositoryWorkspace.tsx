@@ -1,16 +1,18 @@
 import { useRef, useState, type ReactNode } from 'react';
 import {
   BookMarked,
+  CircleDot,
   Code2,
   GitCommitHorizontal,
   GitPullRequest,
   Monitor,
   Terminal as TerminalIcon,
 } from 'lucide-react';
-import type { GitRepoState } from '../git/index.ts';
+import type { GitRepoState, IssueLabel } from '../git/index.ts';
 import type { PlayerRole } from '../game/roles.ts';
 import { CodeTab } from './CodeTab.tsx';
 import { CommitsTab } from './CommitsTab.tsx';
+import { IssuesTab } from './IssuesTab.tsx';
 import { PullRequestsTab, type MergeStrategy } from './PullRequestsTab.tsx';
 import { RoleBadge } from './RoleBadge.tsx';
 import {
@@ -19,15 +21,19 @@ import {
   type TerminalEntry,
 } from './TerminalPanel.tsx';
 
-export type RepoMainTab = 'code' | 'pulls' | 'commits';
+export type RepoMainTab = 'code' | 'issues' | 'pulls' | 'commits';
 
 interface RepositoryWorkspaceProps {
   repoState: GitRepoState;
   role: PlayerRole;
   activeTab: RepoMainTab;
   onChangeTab: (tab: RepoMainTab) => void;
+  mobilePane?: 'github' | 'terminal';
+  onChangeMobilePane?: (pane: 'github' | 'terminal') => void;
   selectedPrNumber: number | null;
   onSelectPr: (prNumber: number | null) => void;
+  selectedIssueNumber: number | null;
+  onSelectIssue: (issueNumber: number | null) => void;
   terminalEntries: TerminalEntry[];
   quickChips: QuickCommandChip[];
   onExecuteCommand: (command: string) => void;
@@ -46,12 +52,22 @@ interface RepositoryWorkspaceProps {
   onReopenPr?: (prNumber: number) => { ok: boolean; error?: string };
   onRequestChanges: (prNumber: number, comment: string) => { ok: boolean; error?: string };
   onCommentPr: (prNumber: number, comment: string) => { ok: boolean; error?: string };
+  onCreateIssue: (params: {
+    title: string;
+    body: string;
+    labels: IssueLabel[];
+  }) => { ok: boolean; error?: string; issueNumber?: number };
+  onCommentIssue: (issueNumber: number, body: string) => { ok: boolean; error?: string };
+  onToggleIssueLabel: (issueNumber: number, label: IssueLabel) => { ok: boolean; error?: string };
+  onToggleIssueAssignee: (issueNumber: number, assignee?: string) => { ok: boolean; error?: string };
+  onCloseIssue: (issueNumber: number) => { ok: boolean; error?: string };
+  onReopenIssue: (issueNumber: number) => { ok: boolean; error?: string };
   /** 上部に差し込むミッション進捗・ヒント用スロットまたはサンドボックス操作バー */
   missionBanner?: ReactNode;
 }
 
 /**
- * GitHub風リポジトリ画面（Code / Pull requests / Commits）と右側の疑似ターミナルを統合するワークスペース。
+ * GitHub風リポジトリ画面（Code / Issues / Pull requests / Commits）と右側の疑似ターミナルを統合するワークスペース。
  * PCでは2カラム表示、モバイルでは「GitHub画面 / ターミナル」のタブ切り替えに自動対応する。
  */
 export function RepositoryWorkspace({
@@ -59,8 +75,12 @@ export function RepositoryWorkspace({
   role,
   activeTab,
   onChangeTab,
+  mobilePane: controlledMobilePane,
+  onChangeMobilePane,
   selectedPrNumber,
   onSelectPr,
+  selectedIssueNumber,
+  onSelectIssue,
   terminalEntries,
   quickChips,
   onExecuteCommand,
@@ -74,12 +94,28 @@ export function RepositoryWorkspace({
   onReopenPr,
   onRequestChanges,
   onCommentPr,
+  onCreateIssue,
+  onCommentIssue,
+  onToggleIssueLabel,
+  onToggleIssueAssignee,
+  onCloseIssue,
+  onReopenIssue,
   missionBanner,
 }: RepositoryWorkspaceProps) {
-  const [mobilePane, setMobilePane] = useState<'github' | 'terminal'>('github');
+  const [internalMobilePane, setInternalMobilePane] = useState<'github' | 'terminal'>('github');
+  const mobilePane = controlledMobilePane ?? internalMobilePane;
+  const setMobilePane = (pane: 'github' | 'terminal') => {
+    if (onChangeMobilePane) {
+      onChangeMobilePane(pane);
+    } else {
+      setInternalMobilePane(pane);
+    }
+  };
+
   const [terminalInput, setTerminalInput] = useState('');
   const terminalInputRef = useRef<HTMLInputElement>(null);
 
+  const openIssueCount = (repoState.remote.issues ?? []).filter((i) => i.status === 'open').length;
   const openPrCount = repoState.remote.pullRequests.filter((p) => p.status === 'open').length;
   const totalCommitCount = Object.keys({
     ...repoState.remote.commits,
@@ -122,7 +158,7 @@ export function RepositoryWorkspace({
           <RoleBadge role={role} />
         </div>
 
-        {/* Code / Pull requests / Commits タブバー */}
+        {/* Code / Issues / Pull requests / Commits タブバー */}
         <nav
           aria-label="リポジトリタブ"
           className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto border-t border-[#21262d] px-2 sm:px-3 pt-1"
@@ -142,6 +178,28 @@ export function RepositoryWorkspace({
           >
             <Code2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             <span>Code</span>
+          </button>
+
+          <button
+            id="repo-tab-issues"
+            type="button"
+            onClick={() => {
+              onChangeTab('issues');
+              setMobilePane('github');
+            }}
+            className={`inline-flex shrink-0 items-center gap-1 sm:gap-1.5 border-b-2 px-2 sm:px-3 py-2 text-xs font-semibold transition-colors ${
+              activeTab === 'issues'
+                ? 'border-[#f78166] text-[#e6edf3]'
+                : 'border-transparent text-[#8b949e] hover:text-[#e6edf3]'
+            }`}
+          >
+            <CircleDot className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            <span>Issues</span>
+            {openIssueCount > 0 && (
+              <span className="rounded-full bg-[#30363d] px-1.5 py-0.2 text-[11px] font-semibold text-[#e6edf3]">
+                {openIssueCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -194,6 +252,7 @@ export function RepositoryWorkspace({
       {/* モバイル用ペイン切替（xl未満で表示） */}
       <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#30363d] bg-[#161b22] p-1 xl:hidden">
         <button
+          id="mobile-pane-github"
           type="button"
           onClick={() => setMobilePane('github')}
           className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-semibold transition-colors ${
@@ -206,6 +265,7 @@ export function RepositoryWorkspace({
           GitHub 画面
         </button>
         <button
+          id="mobile-pane-terminal"
           type="button"
           onClick={() => setMobilePane('terminal')}
           className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-semibold transition-colors ${
@@ -225,36 +285,55 @@ export function RepositoryWorkspace({
           aria-label="GitHubリポジトリ画面"
           className={`xl:col-span-7 ${mobilePane === 'github' ? 'block' : 'hidden xl:block'}`}
         >
-          {activeTab === 'code' && (
-            <CodeTab
-              repoState={repoState}
-              onSaveFile={onSaveFile}
-              onDeleteFile={onDeleteFile}
-              onSwitchBranch={onSwitchBranch}
-              onExecuteCommand={onExecuteCommand}
-            />
-          )}
-          {activeTab === 'pulls' && (
-            <PullRequestsTab
-              repoState={repoState}
-              role={role}
-              selectedPrNumber={selectedPrNumber}
-              onSelectPr={onSelectPr}
-              onCreatePr={onCreatePr}
-              onMergePr={onMergePr}
-              onClosePr={onClosePr}
-              onReopenPr={onReopenPr}
-              onRequestChanges={onRequestChanges}
-              onCommentPr={onCommentPr}
-            />
-          )}
-          {activeTab === 'commits' && (
-            <CommitsTab
-              repoState={repoState}
-              onInsertTerminalText={handleInsertTerminalText}
-              onExecuteCommand={onExecuteCommand}
-            />
-          )}
+          <div key={activeTab} className="animate-tab-enter">
+            {activeTab === 'code' && (
+              <CodeTab
+                repoState={repoState}
+                onSaveFile={onSaveFile}
+                onDeleteFile={onDeleteFile}
+                onSwitchBranch={onSwitchBranch}
+                onExecuteCommand={onExecuteCommand}
+              />
+            )}
+            {activeTab === 'issues' && (
+              <IssuesTab
+                repoState={repoState}
+                selectedIssueNumber={selectedIssueNumber}
+                onSelectIssue={onSelectIssue}
+                onCreateIssue={onCreateIssue}
+                onCommentIssue={onCommentIssue}
+                onToggleLabel={onToggleIssueLabel}
+                onToggleAssignee={onToggleIssueAssignee}
+                onCloseIssue={onCloseIssue}
+                onReopenIssue={onReopenIssue}
+                onJumpToPr={(prNum) => {
+                  onSelectPr(prNum);
+                  onChangeTab('pulls');
+                }}
+              />
+            )}
+            {activeTab === 'pulls' && (
+              <PullRequestsTab
+                repoState={repoState}
+                role={role}
+                selectedPrNumber={selectedPrNumber}
+                onSelectPr={onSelectPr}
+                onCreatePr={onCreatePr}
+                onMergePr={onMergePr}
+                onClosePr={onClosePr}
+                onReopenPr={onReopenPr}
+                onRequestChanges={onRequestChanges}
+                onCommentPr={onCommentPr}
+              />
+            )}
+            {activeTab === 'commits' && (
+              <CommitsTab
+                repoState={repoState}
+                onInsertTerminalText={handleInsertTerminalText}
+                onExecuteCommand={onExecuteCommand}
+              />
+            )}
+          </div>
         </section>
 
         <aside

@@ -217,7 +217,7 @@ export function TerminalPanel({
         className="flex-1 overflow-y-auto p-3 font-mono text-xs leading-5 space-y-2.5 cursor-text"
       >
         {entries.map((entry) => (
-          <div key={entry.id} className="space-y-0.5">
+          <div key={entry.id} className="space-y-0.5 animate-term-entry">
             {entry.command && (
               <div className="flex flex-wrap items-baseline gap-1.5 break-all">
                 <span className="text-[#3fb950] font-semibold">
@@ -242,7 +242,10 @@ export function TerminalPanel({
 
       {/* クイック入力チップ（スマホ＆キーボード併用で快適操作） */}
       {quickChips.length > 0 && (
-        <div className="border-t border-[#21262d] bg-[#0d1117] px-2.5 py-2">
+        <div
+          id="terminal-quick-chips"
+          className="border-t border-[#21262d] bg-[#0d1117] px-2.5 py-2"
+        >
           <div className="mb-1.5 flex items-center justify-between text-[10px] text-[#8b949e]">
             <span>クイックコマンド（タップで即実行 / 入力補助）</span>
           </div>
@@ -252,7 +255,7 @@ export function TerminalPanel({
                 key={chip.label}
                 type="button"
                 onClick={() => handleChipClick(chip)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] active:scale-[0.97] transition-all ${
                   chip.executeImmediately
                     ? 'border-[#30363d] bg-[#161b22] text-[#e6edf3] hover:border-[#3fb950] hover:bg-[#238636]/15'
                     : 'border-[#30363d] bg-[#161b22] text-[#79c0ff] hover:border-[#58a6ff] hover:bg-[#1f6feb]/15'
@@ -294,7 +297,7 @@ export function TerminalPanel({
         <button
           id="terminal-run-btn"
           type="submit"
-          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#238636] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#2ea043] transition-colors"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#238636] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#2ea043] active:scale-[0.97] transition-all"
         >
           <CornerDownLeft className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">実行</span>

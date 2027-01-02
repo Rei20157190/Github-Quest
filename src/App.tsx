@@ -9,9 +9,13 @@ import {
   type RepoMainTab,
 } from './components/RepositoryWorkspace.tsx';
 import { SandboxBanner } from './components/SandboxBanner.tsx';
+import { ScreenTransitionOverlay } from './components/ScreenTransitionOverlay.tsx';
+import { SpotlightTutorial } from './components/SpotlightTutorial.tsx';
+import { StageBriefingModal } from './components/StageBriefingModal.tsx';
 import { StageClearModal } from './components/StageClearModal.tsx';
 import type { TerminalEntry } from './components/TerminalPanel.tsx';
 import { ToastContainer, type ToastItem } from './components/ToastContainer.tsx';
+import { pickTransitionTip, type DevTip } from './game/devTips.ts';
 import {
   clearProgressStorage,
   createEmptyProgress,
@@ -35,6 +39,7 @@ import {
   simulateTeammateMainUpdate,
   type SandboxPresetId,
 } from './game/sandbox.ts';
+import { getStageTutorialSteps, type SpotlightStep } from './game/stageGuides.ts';
 import {
   clearAllStageSessionMeta,
   clearStageSessionMeta,
@@ -52,17 +57,24 @@ import {
   addPullRequestReview,
   clearAllRepoStatesFromStorage,
   clearRepoStateFromStorage,
+  closeIssue,
   closePullRequest,
+  commentOnIssue,
+  createIssue,
   createPullRequest,
   deleteWorkingFile,
   executeCommand,
   getCurrentBranch,
   loadRepoStateFromStorage,
   mergePullRequest,
+  reopenIssue,
   reopenPullRequest,
   saveRepoStateToStorage,
+  toggleIssueAssignee,
+  toggleIssueLabel,
   writeWorkingFile,
   type GitRepoState,
+  type IssueLabel,
 } from './git/index.ts';
 
 interface ActiveStageSession {
@@ -133,21 +145,30 @@ function buildSandboxWelcomeEntries(presetId: SandboxPresetId = 'standard'): Ter
 
 /**
  * GitRole Quest メインアプリケーション。
- * 全9ワールド（36ステージ）・フリー演習サンドボックス・GitHub風ワークスペース・Botイベント・20実績・検索対応コマンド図鑑を統合する。
+ * 全11ワールド（44ステージ）・5種フリー演習サンドボックス・GitHub風ワークスペース（Code / Issues / Pull requests / Commits）・
+ * ステージ解説モーダル・スポットライト操作案内・Loading画面遷移＆開発Tips・24実績・検索対応コマンド図鑑を統合する。
  */
 export default function App() {
   const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
   const [session, setSession] = useState<ActiveStageSession | null>(null);
   const [sandbox, setSandbox] = useState<SandboxSession | null>(null);
   const [activeTab, setActiveTab] = useState<RepoMainTab>('code');
+  const [mobilePane, setMobilePane] = useState<'github' | 'terminal'>('github');
   const [selectedPrNumber, setSelectedPrNumber] = useState<number | null>(null);
+  const [selectedIssueNumber, setSelectedIssueNumber] = useState<number | null>(null);
   const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [isBotBusy, setIsBotBusy] = useState(false);
   const [clearModal, setClearModal] = useState<ClearModalInfo | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [tutorialActive, setTutorialActive] = useState(false);
+  const [transitionState, setTransitionState] = useState<{ label: string; tip: DevTip } | null>(
+    null,
+  );
 
   const botTimerRef = useRef<number | null>(null);
+  const transitionTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef(0);
   const progressRef = useRef<PlayerProgress>(progress);
   const sessionRef = useRef<ActiveStageSession | null>(session);
@@ -191,7 +212,44 @@ export default function App() {
     setIsBotBusy(false);
   }, []);
 
-  useEffect(() => () => cancelPendingBot(), [cancelPendingBot]);
+  const dismissTransition = useCallback(() => {
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    setTransitionState(null);
+  }, []);
+
+  /** 画面遷移オーバーレイ（Loading... + 開発Tips）を軽量表示しつつ即座に切り替える */
+  const triggerTransition = useCallback(
+    (label: string, preferredWorldId: number | undefined, onSwitch: () => void) => {
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+      onSwitch();
+      setTransitionState({
+        label,
+        tip: pickTransitionTip(preferredWorldId),
+      });
+      transitionTimerRef.current = window.setTimeout(() => {
+        transitionTimerRef.current = null;
+        setTransitionState(null);
+      }, 1150);
+    },
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      cancelPendingBot();
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+    },
+    [cancelPendingBot],
+  );
 
   const pushToasts = useCallback((items: BotEventResult['notifications']) => {
     if (items.length === 0) return;
@@ -317,6 +375,9 @@ export default function App() {
         if (botResult.focusPrNumber !== undefined) {
           setSelectedPrNumber(botResult.focusPrNumber);
         }
+        if (botResult.focusIssueNumber !== undefined) {
+          setSelectedIssueNumber(botResult.focusIssueNumber);
+        }
       }, 550);
     },
     [cancelPendingBot, commitSessionUpdate, pushToasts, appendTerminalEntry],
@@ -324,59 +385,71 @@ export default function App() {
 
   /** ステージ開始（進行中データがあれば復元、すでにクリア済みなら新品から再挑戦） */
   const openStage = useCallback(
-    (stageId: string, forceFresh = false) => {
+    (stageId: string, forceFresh = false, skipTransition = false) => {
       const stage = getStageById(stageId);
       if (!stage) return;
-      cancelPendingBot();
-      setClearModal(null);
-      setSandbox(null);
 
-      let initialRepo: GitRepoState | null = forceFresh ? null : loadRepoStateFromStorage(stageId);
-      let savedMeta = forceFresh ? null : loadStageSessionMeta(stageId);
+      const runOpen = () => {
+        cancelPendingBot();
+        setClearModal(null);
+        setSandbox(null);
 
-      if (initialRepo && stage.evaluate(initialRepo, savedMeta?.runtime ?? {}).isCleared) {
-        initialRepo = null;
-        savedMeta = null;
-        clearRepoStateFromStorage(stageId);
-        clearStageSessionMeta(stageId);
-      }
+        let initialRepo: GitRepoState | null = forceFresh ? null : loadRepoStateFromStorage(stageId);
+        let savedMeta = forceFresh ? null : loadStageSessionMeta(stageId);
 
-      const repoState = initialRepo ?? stage.createInitialState();
-      const runtime = savedMeta?.runtime ?? {};
-      const hintsUsed = savedMeta?.hintsUsed ?? 0;
-      const revealedHints = savedMeta?.revealedHints ?? 0;
-      const commandsCount = savedMeta?.commandsCount ?? 0;
+        if (initialRepo && stage.evaluate(initialRepo, savedMeta?.runtime ?? {}).isCleared) {
+          initialRepo = null;
+          savedMeta = null;
+          clearRepoStateFromStorage(stageId);
+          clearStageSessionMeta(stageId);
+        }
 
-      saveRepoStateToStorage(stageId, repoState);
-      saveStageSessionMeta(stageId, { runtime, hintsUsed, revealedHints, commandsCount });
+        const repoState = initialRepo ?? stage.createInitialState();
+        const runtime = savedMeta?.runtime ?? {};
+        const hintsUsed = savedMeta?.hintsUsed ?? 0;
+        const revealedHints = savedMeta?.revealedHints ?? 0;
+        const commandsCount = savedMeta?.commandsCount ?? 0;
 
-      const nextSession: ActiveStageSession = {
-        stageId,
-        repoState,
-        runtime,
-        hintsUsed,
-        revealedHints,
-        commandsCount,
-        clearedInSession: false,
+        saveRepoStateToStorage(stageId, repoState);
+        saveStageSessionMeta(stageId, { runtime, hintsUsed, revealedHints, commandsCount });
+
+        const nextSession: ActiveStageSession = {
+          stageId,
+          repoState,
+          runtime,
+          hintsUsed,
+          revealedHints,
+          commandsCount,
+          clearedInSession: false,
+        };
+        sessionRef.current = nextSession;
+        setSession(nextSession);
+        setActiveTab(stage.defaultTab);
+        setMobilePane('github');
+        setSelectedPrNumber(null);
+        setSelectedIssueNumber(null);
+        setTutorialActive(false);
+        setBriefingOpen(commandsCount === 0);
+        setTerminalEntries(buildStageWelcomeEntries(stage));
+        window.scrollTo({ top: 0, behavior: 'instant' });
       };
-      sessionRef.current = nextSession;
-      setSession(nextSession);
-      setActiveTab(stage.defaultTab);
-      setSelectedPrNumber(null);
-      setTerminalEntries(buildStageWelcomeEntries(stage));
-      window.scrollTo({ top: 0, behavior: 'instant' });
+
+      if (skipTransition) {
+        runOpen();
+      } else {
+        triggerTransition(
+          `STAGE ${stage.code}: ${stage.title} を準備中`,
+          stage.worldId,
+          runOpen,
+        );
+      }
     },
-    [cancelPendingBot],
+    [cancelPendingBot, triggerTransition],
   );
 
   /** フリー演習サンドボックスを開始する */
   const openSandbox = useCallback(
-    (forceFresh = false, presetId?: SandboxPresetId) => {
-      cancelPendingBot();
-      setClearModal(null);
-      sessionRef.current = null;
-      setSession(null);
-
+    (forceFresh = false, presetId?: SandboxPresetId, skipTransition = false) => {
       const savedRepo = forceFresh ? null : loadRepoStateFromStorage(SANDBOX_STORAGE_KEY);
       const resolvedPreset: SandboxPresetId =
         presetId ??
@@ -386,37 +459,88 @@ export default function App() {
             ? 'bisect'
             : savedRepo?.repoName === 'sandbox-rebase'
               ? 'rebase'
-              : 'standard');
-      const repoState = savedRepo ?? createSandboxPresetState(resolvedPreset);
-      saveRepoStateToStorage(SANDBOX_STORAGE_KEY, repoState);
+              : savedRepo?.repoName === 'sandbox-incident'
+                ? 'incident'
+                : 'standard');
 
-      setSandbox({
-        repoState,
-        role: 'collaborator',
-        presetId: resolvedPreset,
-        simPushStep: 0,
-        simPrStep: 0,
-      });
-      setActiveTab('code');
-      setSelectedPrNumber(null);
-      setTerminalEntries(buildSandboxWelcomeEntries(resolvedPreset));
-      window.scrollTo({ top: 0, behavior: 'instant' });
+      const runOpen = () => {
+        cancelPendingBot();
+        setClearModal(null);
+        sessionRef.current = null;
+        setSession(null);
+
+        const repoState = savedRepo ?? createSandboxPresetState(resolvedPreset);
+        saveRepoStateToStorage(SANDBOX_STORAGE_KEY, repoState);
+
+        setSandbox({
+          repoState,
+          role: 'collaborator',
+          presetId: resolvedPreset,
+          simPushStep: 0,
+          simPrStep: 0,
+        });
+        setActiveTab('code');
+        setMobilePane('github');
+        setSelectedPrNumber(null);
+        setSelectedIssueNumber(null);
+        setBriefingOpen(false);
+        setTutorialActive(false);
+        setTerminalEntries(buildSandboxWelcomeEntries(resolvedPreset));
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      };
+
+      if (skipTransition) {
+        runOpen();
+      } else {
+        triggerTransition(
+          `サンドボックス（${getSandboxPresetMeta(resolvedPreset).label}）を準備中`,
+          undefined,
+          runOpen,
+        );
+      }
     },
-    [cancelPendingBot],
+    [cancelPendingBot, triggerTransition],
   );
 
   const returnToMap = useCallback(() => {
-    cancelPendingBot();
-    setClearModal(null);
-    sessionRef.current = null;
-    setSession(null);
-    setSandbox(null);
-  }, [cancelPendingBot]);
+    const runReturn = () => {
+      cancelPendingBot();
+      setClearModal(null);
+      setBriefingOpen(false);
+      setTutorialActive(false);
+      setSelectedPrNumber(null);
+      setSelectedIssueNumber(null);
+      setMobilePane('github');
+      sessionRef.current = null;
+      setSession(null);
+      setSandbox(null);
+    };
+
+    if (!sessionRef.current && !sandbox) {
+      runReturn();
+      return;
+    }
+    triggerTransition('キャンペーンマップへ戻っています', undefined, runReturn);
+  }, [cancelPendingBot, sandbox, triggerTransition]);
 
   const activeStage = useMemo(
     () => (session ? getStageById(session.stageId) ?? null : null),
     [session],
   );
+
+  const tutorialSteps = useMemo(
+    () => (activeStage ? getStageTutorialSteps(activeStage) : []),
+    [activeStage],
+  );
+
+  const handleSpotlightStepActivate = useCallback((step: SpotlightStep) => {
+    if (step.tab) {
+      setActiveTab(step.tab);
+    }
+    if (step.mobilePane) {
+      setMobilePane(step.mobilePane);
+    }
+  }, []);
 
   const activeEvaluation = useMemo(() => {
     if (!session || !activeStage) return null;
@@ -846,6 +970,323 @@ export default function App() {
   );
 
   /* ------------------------------------------------------------------------
+   * Issue 操作ハンドラ（ステージ・サンドボックス共通対応）
+   * ------------------------------------------------------------------------ */
+
+  const handleCreateIssue = useCallback(
+    (params: { title: string; body: string; labels: IssueLabel[] }) => {
+      if (sandbox) {
+        const res = createIssue(sandbox.repoState, {
+          ...params,
+          author: 'you',
+          authorRole: ROLE_META[sandbox.role].shortLabel,
+        });
+        if (!res.ok) return { ok: false, error: res.error };
+        updateSandboxRepo(res.state);
+        appendTerminalEntry({
+          lines: [
+            {
+              text: `Issue #${res.issue.number} を作成しました: ${res.issue.title}`,
+              tone: 'info',
+            },
+          ],
+        });
+        return { ok: true, issueNumber: res.issue.number };
+      }
+
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const res = createIssue(session.repoState, {
+        ...params,
+        author: 'you',
+        authorRole: ROLE_META[activeStage.role].shortLabel,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      appendTerminalEntry({
+        lines: [
+          {
+            text: `Issue #${res.issue.number} を作成しました: ${res.issue.title}`,
+            tone: 'info',
+          },
+        ],
+      });
+
+      if (activeStage.onIssueCreated) {
+        const botRes = activeStage.onIssueCreated(res.state, session.runtime, res.issue.number);
+        scheduleBotEvent(activeStage, botRes);
+      }
+
+      return { ok: true, issueNumber: res.issue.number };
+    },
+    [
+      sandbox,
+      session,
+      activeStage,
+      updateSandboxRepo,
+      commitSessionUpdate,
+      appendTerminalEntry,
+      scheduleBotEvent,
+    ],
+  );
+
+  const handleCommentIssue = useCallback(
+    (issueNumber: number, body: string) => {
+      if (sandbox) {
+        const res = commentOnIssue(sandbox.repoState, issueNumber, {
+          author: 'you',
+          authorRole: ROLE_META[sandbox.role].shortLabel,
+          body,
+        });
+        if (!res.ok) return { ok: false, error: res.error };
+        updateSandboxRepo(res.state);
+        appendTerminalEntry({
+          lines: [{ text: `Issue #${issueNumber} にコメントを投稿しました。`, tone: 'muted' }],
+        });
+        return { ok: true };
+      }
+
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const res = commentOnIssue(session.repoState, issueNumber, {
+        author: 'you',
+        authorRole: ROLE_META[activeStage.role].shortLabel,
+        body,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      appendTerminalEntry({
+        lines: [{ text: `Issue #${issueNumber} にコメントを投稿しました。`, tone: 'muted' }],
+      });
+      if (activeStage.onIssueUpdated) {
+        const botRes = activeStage.onIssueUpdated(res.state, session.runtime, issueNumber);
+        scheduleBotEvent(activeStage, botRes);
+      }
+      return { ok: true };
+    },
+    [
+      sandbox,
+      session,
+      activeStage,
+      updateSandboxRepo,
+      commitSessionUpdate,
+      appendTerminalEntry,
+      scheduleBotEvent,
+    ],
+  );
+
+  const handleToggleIssueLabel = useCallback(
+    (issueNumber: number, label: IssueLabel) => {
+      if (sandbox) {
+        const res = toggleIssueLabel(sandbox.repoState, issueNumber, label, 'you');
+        if (!res.ok) return { ok: false, error: res.error };
+        updateSandboxRepo(res.state);
+        appendTerminalEntry({
+          lines: [{ text: `Issue #${issueNumber} のラベル「${label}」を更新しました。`, tone: 'muted' }],
+        });
+        return { ok: true };
+      }
+
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const res = toggleIssueLabel(session.repoState, issueNumber, label, 'you');
+      if (!res.ok) return { ok: false, error: res.error };
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      appendTerminalEntry({
+        lines: [{ text: `Issue #${issueNumber} のラベル「${label}」を更新しました。`, tone: 'muted' }],
+      });
+      if (activeStage.onIssueUpdated) {
+        const botRes = activeStage.onIssueUpdated(res.state, session.runtime, issueNumber);
+        scheduleBotEvent(activeStage, botRes);
+      }
+      return { ok: true };
+    },
+    [
+      sandbox,
+      session,
+      activeStage,
+      updateSandboxRepo,
+      commitSessionUpdate,
+      appendTerminalEntry,
+      scheduleBotEvent,
+    ],
+  );
+
+  const handleToggleIssueAssignee = useCallback(
+    (issueNumber: number, assignee = 'you') => {
+      if (sandbox) {
+        const res = toggleIssueAssignee(sandbox.repoState, issueNumber, assignee, 'you');
+        if (!res.ok) return { ok: false, error: res.error };
+        updateSandboxRepo(res.state);
+        appendTerminalEntry({
+          lines: [{ text: `Issue #${issueNumber} の担当者（${assignee}）を更新しました。`, tone: 'muted' }],
+        });
+        return { ok: true };
+      }
+
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const res = toggleIssueAssignee(session.repoState, issueNumber, assignee, 'you');
+      if (!res.ok) return { ok: false, error: res.error };
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      appendTerminalEntry({
+        lines: [{ text: `Issue #${issueNumber} の担当者（${assignee}）を更新しました。`, tone: 'muted' }],
+      });
+      if (activeStage.onIssueUpdated) {
+        const botRes = activeStage.onIssueUpdated(res.state, session.runtime, issueNumber);
+        scheduleBotEvent(activeStage, botRes);
+      }
+      return { ok: true };
+    },
+    [
+      sandbox,
+      session,
+      activeStage,
+      updateSandboxRepo,
+      commitSessionUpdate,
+      appendTerminalEntry,
+      scheduleBotEvent,
+    ],
+  );
+
+  const handleCloseIssue = useCallback(
+    (issueNumber: number) => {
+      if (sandbox) {
+        const res = closeIssue(
+          sandbox.repoState,
+          issueNumber,
+          'you',
+          ROLE_META[sandbox.role].shortLabel,
+        );
+        if (!res.ok) return { ok: false, error: res.error };
+        updateSandboxRepo(res.state);
+        appendTerminalEntry({
+          lines: [{ text: `Issue #${issueNumber} をクローズしました。`, tone: 'warning' }],
+        });
+        return { ok: true };
+      }
+
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const res = closeIssue(
+        session.repoState,
+        issueNumber,
+        'you',
+        ROLE_META[activeStage.role].shortLabel,
+      );
+      if (!res.ok) return { ok: false, error: res.error };
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      appendTerminalEntry({
+        lines: [{ text: `Issue #${issueNumber} をクローズしました。`, tone: 'warning' }],
+      });
+      if (activeStage.onIssueUpdated) {
+        const botRes = activeStage.onIssueUpdated(res.state, session.runtime, issueNumber);
+        scheduleBotEvent(activeStage, botRes);
+      }
+      return { ok: true };
+    },
+    [
+      sandbox,
+      session,
+      activeStage,
+      updateSandboxRepo,
+      commitSessionUpdate,
+      appendTerminalEntry,
+      scheduleBotEvent,
+    ],
+  );
+
+  const handleReopenIssue = useCallback(
+    (issueNumber: number) => {
+      if (sandbox) {
+        const res = reopenIssue(
+          sandbox.repoState,
+          issueNumber,
+          'you',
+          ROLE_META[sandbox.role].shortLabel,
+        );
+        if (!res.ok) return { ok: false, error: res.error };
+        updateSandboxRepo(res.state);
+        appendTerminalEntry({
+          lines: [{ text: `Issue #${issueNumber} を再オープンしました。`, tone: 'info' }],
+        });
+        return { ok: true };
+      }
+
+      if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
+      const res = reopenIssue(
+        session.repoState,
+        issueNumber,
+        'you',
+        ROLE_META[activeStage.role].shortLabel,
+      );
+      if (!res.ok) return { ok: false, error: res.error };
+      commitSessionUpdate(
+        activeStage,
+        res.state,
+        session.runtime,
+        session.hintsUsed,
+        session.revealedHints,
+        session.commandsCount,
+        session.clearedInSession,
+      );
+      appendTerminalEntry({
+        lines: [{ text: `Issue #${issueNumber} を再オープンしました。`, tone: 'info' }],
+      });
+      if (activeStage.onIssueUpdated) {
+        const botRes = activeStage.onIssueUpdated(res.state, session.runtime, issueNumber);
+        scheduleBotEvent(activeStage, botRes);
+      }
+      return { ok: true };
+    },
+    [
+      sandbox,
+      session,
+      activeStage,
+      updateSandboxRepo,
+      commitSessionUpdate,
+      appendTerminalEntry,
+      scheduleBotEvent,
+    ],
+  );
+
+  /* ------------------------------------------------------------------------
    * サンドボックス固有シミュレータ操作
    * ------------------------------------------------------------------------ */
 
@@ -917,7 +1358,7 @@ export default function App() {
   const handleSandboxSelectPreset = useCallback(
     (presetId: SandboxPresetId) => {
       clearRepoStateFromStorage(SANDBOX_STORAGE_KEY);
-      openSandbox(true, presetId);
+      openSandbox(true, presetId, true);
       const meta = getSandboxPresetMeta(presetId);
       pushToasts([
         {
@@ -933,7 +1374,7 @@ export default function App() {
   const handleResetSandbox = useCallback(() => {
     const activePreset = sandbox?.presetId ?? 'standard';
     clearRepoStateFromStorage(SANDBOX_STORAGE_KEY);
-    openSandbox(true, activePreset);
+    openSandbox(true, activePreset, true);
     pushToasts([
       {
         title: 'サンドボックスを初期化しました',
@@ -971,7 +1412,7 @@ export default function App() {
     if (!activeStage) return;
     clearRepoStateFromStorage(activeStage.id);
     clearStageSessionMeta(activeStage.id);
-    openStage(activeStage.id, true);
+    openStage(activeStage.id, true, true);
     pushToasts([
       {
         title: 'ステージをリセットしました',
@@ -1138,8 +1579,12 @@ export default function App() {
             role={sandbox.role}
             activeTab={activeTab}
             onChangeTab={setActiveTab}
+            mobilePane={mobilePane}
+            onChangeMobilePane={setMobilePane}
             selectedPrNumber={selectedPrNumber}
             onSelectPr={setSelectedPrNumber}
+            selectedIssueNumber={selectedIssueNumber}
+            onSelectIssue={setSelectedIssueNumber}
             terminalEntries={terminalEntries}
             quickChips={quickChips}
             onExecuteCommand={handleExecuteCommand}
@@ -1153,6 +1598,12 @@ export default function App() {
             onReopenPr={handleReopenPr}
             onRequestChanges={handleRequestChanges}
             onCommentPr={handleCommentPr}
+            onCreateIssue={handleCreateIssue}
+            onCommentIssue={handleCommentIssue}
+            onToggleIssueLabel={handleToggleIssueLabel}
+            onToggleIssueAssignee={handleToggleIssueAssignee}
+            onCloseIssue={handleCloseIssue}
+            onReopenIssue={handleReopenIssue}
             missionBanner={
               <SandboxBanner
                 role={sandbox.role}
@@ -1176,8 +1627,12 @@ export default function App() {
               role={activeStage.role}
               activeTab={activeTab}
               onChangeTab={setActiveTab}
+              mobilePane={mobilePane}
+              onChangeMobilePane={setMobilePane}
               selectedPrNumber={selectedPrNumber}
               onSelectPr={setSelectedPrNumber}
+              selectedIssueNumber={selectedIssueNumber}
+              onSelectIssue={setSelectedIssueNumber}
               terminalEntries={terminalEntries}
               quickChips={quickChips}
               onExecuteCommand={handleExecuteCommand}
@@ -1191,6 +1646,12 @@ export default function App() {
               onReopenPr={handleReopenPr}
               onRequestChanges={handleRequestChanges}
               onCommentPr={handleCommentPr}
+              onCreateIssue={handleCreateIssue}
+              onCommentIssue={handleCommentIssue}
+              onToggleIssueLabel={handleToggleIssueLabel}
+              onToggleIssueAssignee={handleToggleIssueAssignee}
+              onCloseIssue={handleCloseIssue}
+              onReopenIssue={handleReopenIssue}
               missionBanner={
                 <MissionPanel
                   stage={activeStage}
@@ -1200,6 +1661,14 @@ export default function App() {
                   commandsCount={session.commandsCount}
                   isBotBusy={isBotBusy}
                   onRevealNextHint={handleRevealNextHint}
+                  onOpenBriefing={() => {
+                    setTutorialActive(false);
+                    setBriefingOpen(true);
+                  }}
+                  onStartTutorial={() => {
+                    setBriefingOpen(false);
+                    setTutorialActive(true);
+                  }}
                   onResetStage={handleResetStage}
                 />
               }
@@ -1207,6 +1676,31 @@ export default function App() {
           </main>
         )
       )}
+
+      {/* ステージ解説モーダル（初回開始時および再表示ボタンで表示） */}
+      {!transitionState && briefingOpen && activeStage && (
+        <StageBriefingModal
+          stage={activeStage}
+          onStartWithTutorial={() => {
+            setBriefingOpen(false);
+            setTutorialActive(true);
+          }}
+          onStartDirect={() => setBriefingOpen(false)}
+        />
+      )}
+
+      {/* スポットライト操作案内（対象ボタン以外を暗転してステップ誘導） */}
+      {!transitionState &&
+        !briefingOpen &&
+        tutorialActive &&
+        activeStage &&
+        tutorialSteps.length > 0 && (
+          <SpotlightTutorial
+            steps={tutorialSteps}
+            onStepActivate={handleSpotlightStepActivate}
+            onFinish={() => setTutorialActive(false)}
+          />
+        )}
 
       {/* クリアリザルトモーダル */}
       {clearModal && (
@@ -1232,6 +1726,15 @@ export default function App() {
 
       {/* Gitコマンド図鑑モーダル */}
       {guideOpen && <CommandGuideModal onClose={() => setGuideOpen(false)} />}
+
+      {/* 画面遷移ローディング & 開発Tipsオーバーレイ */}
+      {transitionState && (
+        <ScreenTransitionOverlay
+          label={transitionState.label}
+          tip={transitionState.tip}
+          onSkip={dismissTransition}
+        />
+      )}
 
       {/* Botイベント通知トースト */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

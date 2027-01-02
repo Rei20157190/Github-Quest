@@ -77,16 +77,22 @@ export function StageClearModal({
 
           {/* ★評価表示 */}
           <div className="flex items-center justify-center gap-2 py-1">
-            {[1, 2, 3].map((num) => (
-              <Star
-                key={num}
-                className={`h-8 w-8 transition-transform ${
-                  stars >= num
-                    ? 'fill-[#e3b341] text-[#e3b341] scale-105'
-                    : 'text-[#30363d]'
-                }`}
-              />
-            ))}
+            {[1, 2, 3].map((num) => {
+              const popCls =
+                num === 1
+                  ? 'animate-star-pop-1'
+                  : num === 2
+                    ? 'animate-star-pop-2'
+                    : 'animate-star-pop-3';
+              return (
+                <Star
+                  key={num}
+                  className={`h-8 w-8 ${popCls} ${
+                    stars >= num ? 'fill-[#e3b341] text-[#e3b341]' : 'text-[#30363d]'
+                  }`}
+                />
+              );
+            })}
           </div>
           <p className="text-xs text-[#8b949e]">
             {stars === 3
