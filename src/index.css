@@ -109,3 +109,27 @@
 .animate-modal-pop {
   animation: modalPop 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
+
+/* キャンペーンマップ用：GitHub貢献グリッド＆コミットレール行の繊細なインタラクション */
+.gh-contrib-cell {
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.14s ease;
+}
+
+.gh-contrib-cell:hover:not(:disabled) {
+  transform: scale(1.22);
+  z-index: 2;
+}
+
+.gh-stage-row {
+  transition: background-color 0.14s ease;
+}
+
+.gh-stage-row:hover:not(:disabled) {
+  background-color: #161b22;
+}
+
+.gh-stage-row:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: -2px;
+}
+
