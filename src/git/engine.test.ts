@@ -434,3 +434,250 @@ describe('高度なGitエンジン機能（.gitignore / amend / reset / revert /
     expect(repo.index['junk.log']).toBeUndefined();
   });
 });
+
+describe('v4拡張Gitエンジン機能（bisect / clean / grep / branch -m,-D / switch -,--detach / merge --squash,--no-ff / pull --rebase / push --force-with-lease,--delete）', () => {
+  it('git bisect start / bad / good / status / reset で7コミットから原因コミットを二分探索で特定できる', () => {
+    let repo = createInitialRepo({
+      repoName: 'bisect-test',
+      files: { 'calc.ts': 'export const rate = 1.1;\n' },
+    });
+    repo = executeCommand(repo, 'git tag v1.0.0').state;
+
+    // 2〜3番目は正常コミット
+    repo = writeWorkingFile(repo, 'a.txt', 'a\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "c2: ok"').state;
+
+    repo = writeWorkingFile(repo, 'b.txt', 'b\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "c3: ok"').state;
+
+    // 4番目でバグ混入
+    repo = writeWorkingFile(repo, 'calc.ts', 'export const rate = 0.1;\n');
+    repo = executeCommand(repo, 'git add .').state;
+    const culpritRes = executeCommand(repo, 'git commit -m "c4: bug introduced"');
+    const culpritHash = culpritRes.meta!.commitHash!;
+    repo = culpritRes.state;
+
+    // 5〜7番目は別の正常変更（バグ状態を引き継ぐ）
+    for (let i = 5; i <= 7; i++) {
+      repo = writeWorkingFile(repo, `extra${i}.txt`, `v${i}\n`);
+      repo = executeCommand(repo, 'git add .').state;
+      repo = executeCommand(repo, `git commit -m "c${i}: extra"`).state;
+    }
+
+    const startRes = executeCommand(repo, 'git bisect start HEAD v1.0.0');
+    expect(startRes.exitCode).toBe(0);
+    repo = startRes.state;
+    expect(repo.bisectState).not.toBeNull();
+
+    const statusRes = executeCommand(repo, 'git bisect status');
+    expect(statusRes.exitCode).toBe(0);
+
+    // 二分探索ループ（最大5回以内で必ず原因特定できる）
+    for (let step = 0; step < 5 && !repo.bisectState?.foundBadHash; step++) {
+      const isBuggy = (repo.workingDir['calc.ts'] ?? '').includes('0.1');
+      const next = executeCommand(repo, isBuggy ? 'git bisect bad' : 'git bisect good');
+      expect(next.exitCode).toBe(0);
+      repo = next.state;
+    }
+
+    expect(repo.bisectState?.foundBadHash).toBe(culpritHash);
+    expect(repo.bisectFoundHashes).toContain(culpritHash);
+
+    const resetRes = executeCommand(repo, 'git bisect reset');
+    expect(resetRes.exitCode).toBe(0);
+    repo = resetRes.state;
+    expect(repo.bisectState).toBeNull();
+    expect(getCurrentBranch(repo)).toBe('main');
+  });
+
+  it('git clean -n はドライラン表示のみで削除せず、git clean -f は .gitignore 対象を守りつつ未追跡ファイルを削除する', () => {
+    let repo = createInitialRepo({
+      repoName: 'clean-test',
+      files: { '.gitignore': '*.log\n', 'index.ts': 'export const ok = true;\n' },
+    });
+    repo = writeWorkingFile(repo, 'junk1.tmp', 'tmp1');
+    repo = writeWorkingFile(repo, 'junk2.bak', 'tmp2');
+    repo = writeWorkingFile(repo, 'keep.log', 'ignored log');
+
+    const dry = executeCommand(repo, 'git clean -n');
+    expect(dry.exitCode).toBe(0);
+    expect(dry.lines.some((l) => l.text.includes('junk1.tmp'))).toBe(true);
+    expect(dry.state.workingDir['junk1.tmp']).toBe('tmp1');
+
+    const force = executeCommand(dry.state, 'git clean -f');
+    expect(force.exitCode).toBe(0);
+    expect(force.state.workingDir['junk1.tmp']).toBeUndefined();
+    expect(force.state.workingDir['junk2.bak']).toBeUndefined();
+    // .gitignore 対象の keep.log は -x なしでは残る
+    expect(force.state.workingDir['keep.log']).toBe('ignored log');
+    expect(force.state.cleanedFiles.sort()).toEqual(['junk1.tmp', 'junk2.bak']);
+
+    // -fx なら .gitignore 対象も削除する
+    const forceX = executeCommand(force.state, 'git clean -fx');
+    expect(forceX.exitCode).toBe(0);
+    expect(forceX.state.workingDir['keep.log']).toBeUndefined();
+  });
+
+  it('git grep / git grep -i でリポジトリ全体を横断検索できる', () => {
+    const repo = createInitialRepo({
+      repoName: 'grep-test',
+      files: {
+        'src/a.ts': 'export const LEGACY_TOKEN = "old";\n',
+        'src/b.ts': 'export const legacy_token = "old2";\n',
+        'src/c.ts': 'export const MODERN = "new";\n',
+      },
+    });
+    const exact = executeCommand(repo, 'git grep LEGACY_TOKEN');
+    expect(exact.exitCode).toBe(0);
+    expect(exact.lines.some((l) => l.text.includes('src/a.ts:1:'))).toBe(true);
+    expect(exact.lines.some((l) => l.text.includes('src/b.ts'))).toBe(false);
+
+    const ignoreCase = executeCommand(repo, 'git grep -i LEGACY_TOKEN');
+    expect(ignoreCase.exitCode).toBe(0);
+    expect(ignoreCase.lines.some((l) => l.text.includes('src/a.ts:1:'))).toBe(true);
+    expect(ignoreCase.lines.some((l) => l.text.includes('src/b.ts:1:'))).toBe(true);
+  });
+
+  it('git branch -m 改名、未マージに対する -d 保護ブロック、-D 強制削除、および git switch - / --detach が動作する', () => {
+    let repo = createInitialRepo({
+      repoName: 'branch-v4-test',
+      files: { 'a.ts': 'v1\n' },
+    });
+    const initialHash = getHeadCommitHash(repo);
+
+    repo = executeCommand(repo, 'git switch -c typo-branch').state;
+    repo = writeWorkingFile(repo, 'exp.ts', 'experiment\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "wip: exp"').state;
+
+    // -m で現在ブランチを改名
+    const rename = executeCommand(repo, 'git branch -m feature/clean');
+    expect(rename.exitCode).toBe(0);
+    repo = rename.state;
+    expect(getCurrentBranch(repo)).toBe('feature/clean');
+    expect(repo.branches['typo-branch']).toBeUndefined();
+    expect(repo.renamedBranches).toContainEqual({ from: 'typo-branch', to: 'feature/clean' });
+
+    // git switch - で直前の main へ戻る
+    const swBack = executeCommand(repo, 'git switch -');
+    expect(swBack.exitCode).toBe(0);
+    repo = swBack.state;
+    expect(getCurrentBranch(repo)).toBe('main');
+
+    // 未マージの feature/clean に対する -d は保護エラー、-D なら削除成功
+    const safeDel = executeCommand(repo, 'git branch -d feature/clean');
+    expect(safeDel.exitCode).toBe(1);
+    expect(safeDel.state.branches['feature/clean']).toBeDefined();
+
+    const forceDel = executeCommand(repo, 'git branch -D feature/clean');
+    expect(forceDel.exitCode).toBe(0);
+    repo = forceDel.state;
+    expect(repo.branches['feature/clean']).toBeUndefined();
+
+    // --detach で detached HEAD へ移動できる
+    const detach = executeCommand(repo, `git switch --detach ${initialHash.slice(0, 7)}`);
+    expect(detach.exitCode).toBe(0);
+    expect(getCurrentBranch(detach.state)).toBeNull();
+    expect(getHeadCommitHash(detach.state)).toBe(initialHash);
+  });
+
+  it('git merge --squash と git merge --no-ff がそれぞれ期待通りのDAGを生成する', () => {
+    let repo = createInitialRepo({
+      repoName: 'merge-opts-test',
+      files: { 'a.ts': 'base\n' },
+    });
+    repo = executeCommand(repo, 'git switch -c feat/multi').state;
+    repo = writeWorkingFile(repo, 'f1.ts', '1\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "wip 1"').state;
+    repo = writeWorkingFile(repo, 'f2.ts', '2\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "wip 2"').state;
+    repo = executeCommand(repo, 'git switch main').state;
+
+    // --squash: コミットせずステージングに束ねる
+    const sq = executeCommand(repo, 'git merge --squash feat/multi');
+    expect(sq.exitCode).toBe(0);
+    expect(sq.meta?.squashMerged).toBe(true);
+    const sqCommit = executeCommand(sq.state, 'git commit -m "feat: squash統合"');
+    expect(sqCommit.exitCode).toBe(0);
+    const sqHead = getHeadCommitHash(sqCommit.state);
+    expect(sqCommit.state.commits[sqHead].parents).toHaveLength(1);
+    expect(sqCommit.state.commits[sqHead].tree['f1.ts']).toBe('1\n');
+    expect(sqCommit.state.commits[sqHead].tree['f2.ts']).toBe('2\n');
+
+    // --no-ff: Fast-forward可能でも明示的に2親マージコミットを作る
+    const noff = executeCommand(repo, 'git merge --no-ff feat/multi');
+    expect(noff.exitCode).toBe(0);
+    const noffHead = getHeadCommitHash(noff.state);
+    expect(noff.state.commits[noffHead].parents).toHaveLength(2);
+  });
+
+  it('git pull --rebase、git push --force-with-lease（stale拒否含む）、git push origin --delete、diff --stat、log --grep/--author が動作する', () => {
+    let repo = createInitialRepo({
+      repoName: 'remote-v4-test',
+      author: 'alice',
+      files: { 'a.ts': 'base\n' },
+    });
+    repo = executeCommand(repo, 'git switch -c feat/api').state;
+    repo = writeWorkingFile(repo, 'api.ts', 'export const v = 1;\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "feat: api実装"', 'bob').state;
+    repo = executeCommand(repo, 'git push -u origin feat/api').state;
+
+    // origin/main を先行更新
+    repo = commitDirectlyToRemote(repo, {
+      branch: 'main',
+      author: 'carol',
+      message: 'chore: main先行更新',
+      patchFiles: { 'main.ts': 'export const m = 1;\n' },
+    }).state;
+
+    // pull --rebase origin main で一直線リベース
+    const pullRb = executeCommand(repo, 'git pull --rebase origin main');
+    expect(pullRb.exitCode).toBe(0);
+    repo = pullRb.state;
+    expect(repo.commits[getHeadCommitHash(repo)].parents).toEqual([repo.remote.branches['main']]);
+
+    // 通常の push は non-fast-forward で拒否
+    expect(executeCommand(repo, 'git push').exitCode).toBe(1);
+
+    // もし他人が origin/feat/api を裏で更新していたら --force-with-lease は stale info で安全に拒否する！
+    const staleRepo = commitDirectlyToRemote(repo, {
+      branch: 'feat/api',
+      author: 'carol',
+      message: 'fix: 同僚が先にpushした変更',
+      patchFiles: { 'other.ts': '1\n' },
+    }).state;
+    const stalePush = executeCommand(staleRepo, 'git push --force-with-lease');
+    expect(stalePush.exitCode).toBe(1);
+    expect(stalePush.lines.some((l) => l.text.includes('stale info'))).toBe(true);
+
+    // リース一致していれば --force-with-lease が成功する
+    const leasePush = executeCommand(repo, 'git push --force-with-lease');
+    expect(leasePush.exitCode).toBe(0);
+    expect(leasePush.meta?.forcePush).toBe(true);
+    repo = leasePush.state;
+    expect(repo.forcePushedBranches).toContain('feat/api');
+
+    // リモート main の削除は拒否され、feat/api は削除できる
+    expect(executeCommand(repo, 'git push origin --delete main').exitCode).toBe(1);
+    const delRemote = executeCommand(repo, 'git push origin --delete feat/api');
+    expect(delRemote.exitCode).toBe(0);
+    expect(delRemote.state.remote.branches['feat/api']).toBeUndefined();
+    expect(delRemote.state.deletedRemoteBranches).toContain('feat/api');
+
+    // git diff --stat & git log --grep / --author
+    repo = writeWorkingFile(repo, 'api.ts', 'export const v = 2;\nexport const w = 3;\n');
+    const diffStat = executeCommand(repo, 'git diff --stat');
+    expect(diffStat.exitCode).toBe(0);
+    expect(diffStat.lines.some((l) => l.text.includes('api.ts'))).toBe(true);
+
+    const logGrep = executeCommand(repo, 'git log --oneline --grep="api" --author="bob"');
+    expect(logGrep.exitCode).toBe(0);
+    expect(logGrep.lines.some((l) => l.text.includes('api実装'))).toBe(true);
+  });
+});
+

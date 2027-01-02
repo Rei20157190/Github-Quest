@@ -11,16 +11,20 @@ import {
   ACHIEVEMENTS,
   calculateStars,
   createEmptyProgress,
+  exportProgressJson,
   getAchievementStatuses,
   getRankInfo,
   isStageUnlocked,
+  parseImportedProgressJson,
   RANKS,
   recordStageClear,
 } from './progression.ts';
 import { getRolePermissions } from './roles.ts';
 import {
   createSandboxInitialState,
+  createSandboxPresetState,
   getSandboxQuickChips,
+  SANDBOX_PRESETS,
   simulateIncomingPr,
   simulateTeammateMainUpdate,
 } from './sandbox.ts';
@@ -32,17 +36,32 @@ import {
   type StageRuntimeFlags,
 } from './stages.ts';
 
-describe('ワールド構成・Lv.15ランク・14実績・役割権限・サンドボックス', () => {
-  it('全7ワールド×4サブステージ（1-1〜7-4）の計28ステージが定義されている', () => {
-    expect(WORLDS).toHaveLength(7);
-    expect(STAGES).toHaveLength(28);
+describe('ワールド構成・Lv.20ランク・20実績・バックアップ・役割権限・サンドボックス4プリセット', () => {
+  it('全9ワールド×4サブステージ（1-1〜9-4）の計36ステージとLv.20・20実績が定義され、全ステージの初期状態・ヒント・チップが健全である', () => {
+    expect(WORLDS).toHaveLength(9);
+    expect(STAGES).toHaveLength(36);
     expect(STAGE_IDS_IN_ORDER[0]).toBe('1-1');
-    expect(STAGE_IDS_IN_ORDER[27]).toBe('7-4');
-    expect(RANKS).toHaveLength(15);
-    expect(ACHIEVEMENTS).toHaveLength(14);
+    expect(STAGE_IDS_IN_ORDER[35]).toBe('9-4');
+    expect(RANKS).toHaveLength(20);
+    expect(ACHIEVEMENTS).toHaveLength(20);
+
+    const seenIds = new Set<string>();
+    STAGES.forEach((stage, idx) => {
+      expect(seenIds.has(stage.id)).toBe(false);
+      seenIds.add(stage.id);
+      expect(stage.number).toBe(idx + 1);
+      expect(stage.hints.length).toBeGreaterThanOrEqual(2);
+      expect(stage.commandsLearned.length).toBeGreaterThanOrEqual(1);
+
+      const init = stage.createInitialState();
+      const ev = stage.evaluate(init, {});
+      expect(ev.isCleared).toBe(false);
+      expect(ev.items.length).toBeGreaterThanOrEqual(1);
+      expect(stage.getQuickChips(init, {}).length).toBeGreaterThanOrEqual(1);
+    });
   });
 
-  it('ヒント未使用で★★★、Lv.1〜Lv.15昇格、および実績解除が正しく計算される', () => {
+  it('ヒント未使用で★★★、Lv.1〜Lv.20昇格、実績解除、進捗JSONバックアップ往復が正しく動作する', () => {
     expect(calculateStars(0)).toBe(3);
     expect(calculateStars(1)).toBe(2);
     expect(calculateStars(2)).toBe(1);
@@ -50,7 +69,7 @@ describe('ワールド構成・Lv.15ランク・14実績・役割権限・サン
     expect(getRankInfo(0).level).toBe(1);
     expect(getRankInfo(80).level).toBe(2);
     expect(getRankInfo(2500).level).toBe(9);
-    expect(getRankInfo(6000).level).toBe(15);
+    expect(getRankInfo(8500).level).toBe(20);
 
     let progress = createEmptyProgress();
     expect(isStageUnlocked(STAGE_IDS_IN_ORDER, '1-1', progress)).toBe(true);
@@ -62,8 +81,18 @@ describe('ワールド構成・Lv.15ランク・14実績・役割権限・サン
     expect(clear1.newlyUnlockedAchievements.map((a) => a.id)).toContain('first-commit');
     expect(clear1.newlyUnlockedAchievements.map((a) => a.id)).toContain('perfect-star');
 
+    // JSON エクスポート → インポート往復
+    const exported = exportProgressJson(progress);
+    const imported = parseImportedProgressJson(exported);
+    expect(imported.ok).toBe(true);
+    if (imported.ok) {
+      expect(imported.progress.clearedStages['1-1']?.stars).toBe(3);
+      expect(imported.progress.clearedStages['1-1']?.xpEarned).toBe(80);
+    }
+    expect(parseImportedProgressJson('invalid json').ok).toBe(false);
+
     const unlockedAll = { ...progress, unlockAll: true };
-    expect(isStageUnlocked(STAGE_IDS_IN_ORDER, '7-4', unlockedAll)).toBe(true);
+    expect(isStageUnlocked(STAGE_IDS_IN_ORDER, '9-4', unlockedAll)).toBe(true);
     expect(getAchievementStatuses(progress).some((a) => a.unlocked)).toBe(true);
   });
 
@@ -73,7 +102,8 @@ describe('ワールド構成・Lv.15ランク・14実績・役割権限・サン
     expect(getRolePermissions('maintainer').canReviewPullRequest).toBe(true);
   });
 
-  it('フリー演習サンドボックスの初期化・origin/main更新シミュレート・レビュー用PR生成が動作する', () => {
+  it('フリー演習サンドボックスの4種プリセット・origin/main更新・レビュー用PR生成が動作する', () => {
+    expect(SANDBOX_PRESETS).toHaveLength(4);
     let repo = createSandboxInitialState();
     expect(getSandboxQuickChips(repo).length).toBeGreaterThan(0);
 
@@ -86,6 +116,21 @@ describe('ワールド構成・Lv.15ランク・14実績・役割権限・サン
     const pr2 = simulateIncomingPr(pr1.state, 2);
     expect([pr0.kind, pr1.kind, pr2.kind]).toEqual(['safe', 'secret', 'xss']);
     expect(pr2.state.remote.pullRequests).toHaveLength(3);
+
+    // コンフリクト演習プリセットは即 git pull origin main で競合を再現できる
+    const conflictRepo = createSandboxPresetState('conflict');
+    const pullConflict = executeCommand(conflictRepo, 'git pull origin main');
+    expect(pullConflict.exitCode).toBe(1);
+    expect(pullConflict.meta?.hadConflict).toBe(true);
+
+    // Bisect演習プリセットは v1.0.0 タグと割引バグを含み即 bisect 開始できる
+    const bisectRepo = createSandboxPresetState('bisect');
+    expect(bisectRepo.tags['v1.0.0']).toBeDefined();
+    expect(executeCommand(bisectRepo, 'git bisect start HEAD v1.0.0').exitCode).toBe(0);
+
+    // Rebase演習プリセットは feature/clean-history 上で即 git rebase main できる
+    const rebaseRepo = createSandboxPresetState('rebase');
+    expect(executeCommand(rebaseRepo, 'git rebase main').exitCode).toBe(0);
   });
 });
 
@@ -676,3 +721,247 @@ describe('World 7（7-1〜7-4 上級チーム戦略・最終試練）全ステ�
     expect(stage.evaluate(state, runtime).isCleared).toBe(true);
   });
 });
+
+describe('World 8（8-1〜8-4 高速バグ探索・履歴コントロール）全ステージ自動クリア判定', () => {
+  it('Stage 8-1: git branch -m で誤字ブランチ改名 → main統合＆-d削除 → 未マージを-D強制削除でクリア', () => {
+    const stage = getStageById('8-1')!;
+    let state = stage.createInitialState();
+    expect(stage.evaluate(state, {}).isCleared).toBe(false);
+
+    state = executeCommand(state, 'git branch -m feature/login').state;
+    state = executeCommand(state, 'git switch main').state;
+    state = executeCommand(state, 'git merge feature/login').state;
+    state = executeCommand(state, 'git branch -d feature/login').state;
+
+    // 未マージブランチは -d では拒否され、-D で強制削除できる
+    expect(executeCommand(state, 'git branch -d exp/broken-idea').exitCode).toBe(1);
+    state = executeCommand(state, 'git branch -D exp/broken-idea').state;
+    expect(stage.evaluate(state, {}).isCleared).toBe(true);
+  });
+
+  it('Stage 8-2: git pull --rebase origin main → git push --force-with-lease でBot自動マージクリア', () => {
+    const stage = getStageById('8-2')!;
+    let state = stage.createInitialState();
+    const runtime: StageRuntimeFlags = {};
+    expect(stage.evaluate(state, runtime).isCleared).toBe(false);
+
+    const pullRb = executeCommand(state, 'git pull --rebase origin main');
+    expect(pullRb.exitCode).toBe(0);
+    state = pullRb.state;
+
+    // 通常の push は拒否される
+    expect(executeCommand(state, 'git push').exitCode).toBe(1);
+
+    const pushLease = executeCommand(state, 'git push --force-with-lease');
+    expect(pushLease.exitCode).toBe(0);
+    const bot = stage.onCommandExecuted!(pushLease.state, runtime, pushLease)!;
+    expect(stage.evaluate(bot.state, bot.runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 8-3: git clean -f でゴミ一掃 → git merge --squash feature/cart → 1コミット統合でクリア', () => {
+    const stage = getStageById('8-3')!;
+    let state = stage.createInitialState();
+    let runtime: StageRuntimeFlags = {};
+    expect(stage.evaluate(state, runtime).isCleared).toBe(false);
+
+    expect(executeCommand(state, 'git clean -n').exitCode).toBe(0);
+    state = executeCommand(state, 'git clean -f').state;
+
+    const sq = executeCommand(state, 'git merge --squash feature/cart');
+    expect(sq.exitCode).toBe(0);
+    const bot = stage.onCommandExecuted!(sq.state, runtime, sq)!;
+    state = bot.state;
+    runtime = bot.runtime;
+
+    state = executeCommand(state, 'git commit -m "feat: ショッピングカート機能を追加"').state;
+    expect(stage.evaluate(state, runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 8-4（BOSS）: git bisect でバグ混入コミットを二分探索特定 → reset → git revert で復旧クリア', () => {
+    const stage = getStageById('8-4')!;
+    let state = stage.createInitialState();
+    expect(stage.evaluate(state, {}).isCleared).toBe(false);
+
+    state = executeCommand(state, 'git bisect start').state;
+    state = executeCommand(state, 'git bisect bad').state;
+    state = executeCommand(state, 'git bisect good v1.0.0').state;
+
+    for (let i = 0; i < 6 && !state.bisectState?.foundBadHash; i++) {
+      const broken = (state.workingDir['tax.ts'] ?? '').includes('* 0.1');
+      state = executeCommand(state, broken ? 'git bisect bad' : 'git bisect good').state;
+    }
+
+    const culprit = state.bisectState?.foundBadHash;
+    expect(culprit).toBeTruthy();
+
+    state = executeCommand(state, 'git bisect reset').state;
+    const rev = executeCommand(state, `git revert ${culprit!.slice(0, 7)}`);
+    expect(rev.exitCode).toBe(0);
+    state = rev.state;
+    expect(stage.evaluate(state, {}).isCleared).toBe(true);
+  });
+});
+
+describe('World 9（9-1〜9-4 エンタープライズ・チーム運用マスター）全ステージ自動クリア判定', () => {
+  it('Stage 9-1: git grep 横断監査 → auth.ts & billing.ts を TOKEN_V2 へ修正＆PR自動マージでクリア', () => {
+    const stage = getStageById('9-1')!;
+    let state = stage.createInitialState();
+    let runtime: StageRuntimeFlags = {};
+    expect(stage.evaluate(state, runtime).isCleared).toBe(false);
+
+    const grepRes = executeCommand(state, 'git grep LEGACY_TOKEN_V0');
+    expect(grepRes.exitCode).toBe(0);
+    const grepHook = stage.onCommandExecuted!(grepRes.state, runtime, grepRes)!;
+    state = grepHook.state;
+    runtime = grepHook.runtime;
+
+    state = executeCommand(state, 'git switch -c fix/migrate-token-v2').state;
+    state = writeWorkingFile(
+      state,
+      'src/auth.ts',
+      'export const AUTH_HEADER = "TOKEN_V2";\nexport function verifyAuth(h: string) {\n  return h === AUTH_HEADER;\n}\n',
+    );
+    state = writeWorkingFile(
+      state,
+      'src/billing.ts',
+      'export const BILLING_AUTH = "TOKEN_V2";\nexport function charge() {\n  return BILLING_AUTH;\n}\n',
+    );
+    state = executeCommand(state, 'git add .').state;
+    state = executeCommand(state, 'git commit -m "refactor: TOKEN_V2へ移行"').state;
+    state = executeCommand(state, 'git push -u origin fix/migrate-token-v2').state;
+
+    const pr = createPullRequest(state, {
+      title: 'refactor: LEGACY_TOKEN_V0 を TOKEN_V2 へ一掃',
+      description: 'git grep で検出した全2ファイルを修正しました。',
+      baseBranch: 'main',
+      headBranch: 'fix/migrate-token-v2',
+      author: 'you',
+    });
+    if (!pr.ok) throw new Error(pr.error);
+    const bot = stage.onPrCreated!(pr.state, runtime, pr.pr.number)!;
+    expect(stage.evaluate(bot.state, bot.runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 9-2: 通常マージをガード→Squash and merge で統合→git push origin --delete で掃除クリア', () => {
+    const stage = getStageById('9-2')!;
+    let state = stage.createInitialState();
+    expect(stage.evaluate(state, {}).isCleared).toBe(false);
+
+    // 通常の merge は beforeMergeGuard で Squash を案内してブロックされる
+    expect(stage.beforeMergeGuard!(state, 1, 'merge').allowed).toBe(false);
+    expect(stage.beforeMergeGuard!(state, 1, 'squash').allowed).toBe(true);
+
+    const merged = mergePullRequest(state, 1, 'you', '管理者', 'squash');
+    if (!merged.ok) throw new Error(merged.error);
+    state = merged.state;
+    expect(stage.evaluate(state, {}).isCleared).toBe(false);
+
+    const delRemote = executeCommand(state, 'git push origin --delete feature/dark-button');
+    expect(delRemote.exitCode).toBe(0);
+    expect(stage.evaluate(delRemote.state, {}).isCleared).toBe(true);
+  });
+
+  it('Stage 9-3: 安全テストPRマージ・SQLi脆弱性PR差し戻し→Bot修正後マージ・.env混入PRクローズでクリア', () => {
+    const stage = getStageById('9-3')!;
+    let state = stage.createInitialState();
+    let runtime: StageRuntimeFlags = {};
+
+    const pr1 = state.remote.pullRequests.find((p) => p.headBranch === 'test/user-repo-unit')!;
+    const pr2 = state.remote.pullRequests.find((p) => p.headBranch === 'feat/user-search-email')!;
+    const pr3 = state.remote.pullRequests.find((p) => p.headBranch === 'chore/add-prod-env')!;
+
+    expect(stage.beforeMergeGuard!(state, pr2.number).allowed).toBe(false);
+    expect(stage.beforeMergeGuard!(state, pr3.number).allowed).toBe(false);
+
+    const m1 = mergePullRequest(state, pr1.number, 'you', '管理者');
+    if (!m1.ok) throw new Error(m1.error);
+    state = m1.state;
+
+    const rev2 = addPullRequestReview(state, pr2.number, {
+      author: 'you',
+      authorRole: '管理者',
+      reviewState: 'changes_requested',
+      body: 'SQLインジェクション脆弱性があります。プレースホルダ（?）へ修正してください。',
+    });
+    if (!rev2.ok) throw new Error(rev2.error);
+    const botFix = stage.onPrReviewed!(rev2.state, runtime, pr2.number, 'changes_requested')!;
+    state = botFix.state;
+    runtime = botFix.runtime;
+
+    expect(stage.beforeMergeGuard!(state, pr2.number).allowed).toBe(true);
+    const m2 = mergePullRequest(state, pr2.number, 'you', '管理者');
+    if (!m2.ok) throw new Error(m2.error);
+    state = m2.state;
+
+    const close3 = closePullRequest(state, pr3.number, 'you', '管理者');
+    if (!close3.ok) throw new Error(close3.error);
+    expect(stage.evaluate(close3.state, runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 9-4（真の最終試練）: bisect特定 → 修正＆競合解消 → Squash and merge → v4.0.0タグ公開で全36ステージ完全制覇', () => {
+    const stage = getStageById('9-4')!;
+    let state = stage.createInitialState();
+    let runtime: StageRuntimeFlags = {};
+    expect(stage.evaluate(state, runtime).isCleared).toBe(false);
+
+    // 1. git bisect で原因コミット特定 → reset
+    state = executeCommand(state, 'git bisect start').state;
+    state = executeCommand(state, 'git bisect bad').state;
+    state = executeCommand(state, 'git bisect good v3.0.0').state;
+    for (let i = 0; i < 6 && !state.bisectState?.foundBadHash; i++) {
+      const broken = (state.workingDir['gateway.ts'] ?? '').includes('RATE_LIMIT = 0');
+      state = executeCommand(state, broken ? 'git bisect bad' : 'git bisect good').state;
+    }
+    expect(state.bisectState?.foundBadHash).toBeTruthy();
+    state = executeCommand(state, 'git bisect reset').state;
+
+    // 2. 修正ブランチ作成 → gateway.ts 修正コミット → teammate-ken Botが origin/main を先行更新
+    state = executeCommand(state, 'git switch -c fix/v4-gateway').state;
+    state = writeWorkingFile(
+      state,
+      'gateway.ts',
+      'export const VERSION = "4.0.0";\nexport const RATE_LIMIT = 100;\nexport const REGION = "ap-northeast-1";\n',
+    );
+    state = executeCommand(state, 'git add .').state;
+    const c1 = executeCommand(state, 'git commit -m "fix: v4.0.0 ゲートウェイ修正"');
+    const botPush = stage.onCommandExecuted!(c1.state, runtime, c1)!;
+    state = botPush.state;
+    runtime = botPush.runtime;
+
+    // 3. git pull origin main でコンフリクト → 解消コミット → Push → PR作成 → Squash and merge
+    const pull = executeCommand(state, 'git pull origin main');
+    expect(pull.exitCode).toBe(1);
+    state = pull.state;
+    state = writeWorkingFile(
+      state,
+      'gateway.ts',
+      'export const VERSION = "4.0.0";\nexport const RATE_LIMIT = 100;\nexport const REGION = "ap-northeast-1";\n',
+    );
+    state = executeCommand(state, 'git add gateway.ts').state;
+    state = executeCommand(state, 'git commit -m "merge: v4競合解消"').state;
+    state = executeCommand(state, 'git push -u origin fix/v4-gateway').state;
+
+    const pr = createPullRequest(state, {
+      title: 'release: v4.0.0 ゲートウェイ復旧＆リリース',
+      description: 'bisect特定・競合解消済み',
+      baseBranch: 'main',
+      headBranch: 'fix/v4-gateway',
+      author: 'you',
+    });
+    if (!pr.ok) throw new Error(pr.error);
+    expect(stage.beforeMergeGuard!(pr.state, pr.pr.number, 'merge').allowed).toBe(false);
+    expect(stage.beforeMergeGuard!(pr.state, pr.pr.number, 'squash').allowed).toBe(true);
+
+    const merged = mergePullRequest(pr.state, pr.pr.number, 'you', '共同開発', 'squash');
+    if (!merged.ok) throw new Error(merged.error);
+    state = merged.state;
+
+    // 4. main 最新同期 → v4.0.0 タグ付与＆Push
+    state = executeCommand(state, 'git switch main').state;
+    state = executeCommand(state, 'git pull origin main').state;
+    state = executeCommand(state, 'git tag v4.0.0').state;
+    state = executeCommand(state, 'git push origin v4.0.0').state;
+    expect(stage.evaluate(state, runtime).isCleared).toBe(true);
+  });
+});
+

@@ -467,14 +467,26 @@ export function PullRequestsTab({
                     <XCircle className="h-3.5 w-3.5" />
                     Request changes
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleMergeClick}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#238636] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2ea043] transition-colors"
-                  >
-                    <GitMerge className="h-3.5 w-3.5" />
-                    Merge pull request
-                  </button>
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={!mergeCheck.mergeable}
+                      onClick={handleMergeClick}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#238636] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2ea043] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <GitMerge className="h-3.5 w-3.5" />
+                      {mergeStrategy === 'squash' ? 'Squash and merge' : 'Merge pull request'}
+                    </button>
+                    <select
+                      aria-label="Files changed画面のマージ方式を選択"
+                      value={mergeStrategy}
+                      onChange={(e) => setMergeStrategy(e.target.value as MergeStrategy)}
+                      className="rounded-md border border-[#30363d] bg-[#0d1117] px-2 py-1.5 text-xs text-[#c9d1d9] focus:border-[#58a6ff] focus:outline-none"
+                    >
+                      <option value="merge">Merge commit</option>
+                      <option value="squash">Squash and merge</option>
+                    </select>
+                  </div>
                   {onClosePr && (
                     <button
                       type="button"
