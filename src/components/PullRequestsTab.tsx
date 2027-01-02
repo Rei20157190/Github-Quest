@@ -257,9 +257,37 @@ export function PullRequestsTab({
                   rows={3}
                   value={prDescription}
                   onChange={(e) => setPrDescription(e.target.value)}
-                  placeholder="変更した内容やレビューしてほしいポイントを記入してください"
+                  placeholder="変更した内容やレビューしてほしいポイントを記入してください（例: Closes #1）"
                   className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-2 text-xs text-[#e6edf3] placeholder:text-[#6e7681] focus:border-[#58a6ff] focus:outline-none"
                 />
+                {repoState.remote.issues.some((i) => i.status === 'open') && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[#8b949e]">関連Issue連携:</span>
+                    {repoState.remote.issues
+                      .filter((i) => i.status === 'open')
+                      .map((issue) => (
+                        <button
+                          key={issue.number}
+                          id={`pr-link-issue-${issue.number}-btn`}
+                          type="button"
+                          title={issue.title}
+                          onClick={() => {
+                            const snippet = `Closes #${issue.number}`;
+                            setPrDescription((prev) => {
+                              if (new RegExp(`closes\\s+#${issue.number}\\b`, 'i').test(prev)) {
+                                return prev;
+                              }
+                              const trimmed = prev.trim();
+                              return trimmed ? `${trimmed}\n\n${snippet}` : snippet;
+                            });
+                          }}
+                          className="rounded-full border border-[#3fb950]/40 bg-[#238636]/15 px-2 py-0.5 font-mono text-[11px] text-[#56d364] hover:border-[#3fb950] hover:bg-[#238636]/25 transition-colors"
+                        >
+                          + Closes #{issue.number}
+                        </button>
+                      ))}
+                  </div>
+                )}
               </div>
 
               {createError && (

@@ -216,7 +216,8 @@ export function RepositoryWorkspace({
             }`}
           >
             <GitPullRequest className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            <span>Pull requests</span>
+            <span className="sm:hidden">PR</span>
+            <span className="hidden sm:inline">Pull requests</span>
             {openPrCount > 0 && (
               <span className="rounded-full bg-[#30363d] px-1.5 py-0.2 text-[11px] font-semibold text-[#e6edf3]">
                 {openPrCount}
