@@ -30,6 +30,8 @@ export interface StageRuntimeFlags {
   inspectedHistory?: boolean;
   /** Stage 8-3: git merge --squash を実行したかどうか */
   usedSquashMerge?: boolean;
+  /** Stage 10-2: Issueトリアージの進行フラグ */
+  issueTriaged?: boolean;
 }
 
 /** チェックリスト1項目 */
@@ -59,17 +61,18 @@ export interface BotEventResult {
   notifications: BotNotification[];
   terminalLines?: TerminalLine[];
   focusPrNumber?: number;
+  focusIssueNumber?: number;
   switchTab?: RepoMainTab;
 }
 
 /** ステージ定義インターフェース */
 export interface StageDefinition {
   id: string;
-  /** 表示用コード（例: 1-1, 3-2, 9-4） */
+  /** 表示用コード（例: 1-1, 3-2, 11-4） */
   code: string;
   worldId: number;
   stepInWorld: number;
-  /** 通し番号（1〜36） */
+  /** 通し番号（1〜44） */
   number: number;
   /** 難易度（1: 基礎 / 2: 実践 / 3: 応用・ボス） */
   difficulty: 1 | 2 | 3;
@@ -111,6 +114,18 @@ export interface StageDefinition {
     runtime: StageRuntimeFlags,
     prNumber: number,
     reviewState: PullRequestReviewState,
+  ) => BotEventResult | null;
+  /** Botイベント：Issue作成時 */
+  onIssueCreated?: (
+    state: GitRepoState,
+    runtime: StageRuntimeFlags,
+    issueNumber: number,
+  ) => BotEventResult | null;
+  /** Botイベント：Issue更新時（ラベル・アサイン・コメント・クローズ） */
+  onIssueUpdated?: (
+    state: GitRepoState,
+    runtime: StageRuntimeFlags,
+    issueNumber: number,
   ) => BotEventResult | null;
 }
 

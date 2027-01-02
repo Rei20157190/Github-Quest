@@ -2,7 +2,10 @@ import type { QuickCommandChip } from '../components/TerminalPanel.tsx';
 import {
   commitDirectlyToRemote,
   createInitialRepo,
+  createIssue,
   createPullRequest,
+  deleteWorkingFile,
+  executeCommand,
   getCurrentBranch,
   getWorkingTreeStatus,
   gitAdd,
@@ -16,7 +19,7 @@ import {
 
 export const SANDBOX_STORAGE_KEY = 'sandbox-playground';
 
-export type SandboxPresetId = 'standard' | 'conflict' | 'bisect' | 'rebase';
+export type SandboxPresetId = 'standard' | 'conflict' | 'bisect' | 'rebase' | 'incident';
 
 export interface SandboxPresetMeta {
   id: SandboxPresetId;
@@ -29,9 +32,9 @@ export const SANDBOX_PRESETS: SandboxPresetMeta[] = [
   {
     id: 'standard',
     label: '標準プレイグラウンド',
-    description: '基本ファイル構成。ブランチ・PR・stash・tag・.gitignore を自由に試せます。',
+    description: '基本ファイル構成。ブランチ・Issue・PR・stash・tag・.gitignore を自由に試せます。',
     welcomeHint:
-      '全Gitコマンド（bisect / rebase / clean / grep / revert / reflog / stash / tag 等）と役割切替・PRレビューを自由に試せます。',
+      '全Gitコマンド（bisect / rebase / clean / grep / restore --source / revert / reflog 等）とIssue・PR・役割切替を自由に試せます。',
   },
   {
     id: 'conflict',
@@ -57,6 +60,14 @@ export const SANDBOX_PRESETS: SandboxPresetMeta[] = [
     welcomeHint:
       'プリセット「Rebase・Squash 整理用」を読み込みました！"git rebase main" で一直線化するか、main へ戻って "git merge --squash feature/clean-history" を試してみましょう。',
   },
+  {
+    id: 'incident',
+    label: 'インシデント・Issue演習用',
+    description:
+      'Open な Issue 2件と誤削除された重要ファイルを用意済み。Issue 連携（Closes #1）と restore --source 復旧を練習できます。',
+    welcomeHint:
+      'プリセット「インシデント・Issue演習用」を読み込みました！Issues タブの確認と、"git restore config/prod.json" / "git restore --source=HEAD~1 src/billing.ts" での復旧を試してみましょう。',
+  },
 ];
 
 export function getSandboxPresetMeta(presetId: SandboxPresetId): SandboxPresetMeta {
@@ -65,6 +76,39 @@ export function getSandboxPresetMeta(presetId: SandboxPresetId): SandboxPresetMe
 
 /** プリセットに応じたサンドボックス初期リポジトリを作成する */
 export function createSandboxPresetState(preset: SandboxPresetId = 'standard'): GitRepoState {
+  if (preset === 'incident') {
+    let state = createInitialRepo({
+      owner: 'gitrole-lab',
+      repoName: 'sandbox-incident',
+      initialMessage: 'chore: 本番APIと課金モジュール初期版',
+      author: 'release-bot',
+      files: {
+        'README.md':
+          '# Incident & Issue Sandbox\n\nIssue 管理・`Closes #N` 自動クローズ・誤削除ファイル復元を自由に演習できます。\n',
+        'config/prod.json': '{\n  "timeoutMs": 3000,\n  "env": "production"\n}\n',
+        'src/billing.ts': 'export function calcFee(amount: number): number {\n  return Math.round(amount * 0.03);\n}\n',
+      },
+    });
+    state = executeCommand(state, 'git rm src/billing.ts').state;
+    state = executeCommand(state, 'git commit -m "chore: 誤ってbilling.tsを削除"').state;
+    state = deleteWorkingFile(state, 'config/prod.json');
+
+    const i1 = createIssue(state, {
+      title: '誤削除された src/billing.ts と config/prod.json を復旧してほしい',
+      body: '過去コミット（HEAD~1）と作業ツリーの誤削除を両方復元して PR（`Closes #1`）を出してください。',
+      author: 'ops-bot',
+      labels: ['incident'],
+    });
+    if (i1.ok) state = i1.state;
+    const i2 = createIssue(state, {
+      title: 'たまにエラーになります',
+      body: '再現手順・発生環境が未記入の報告です。needs-repro ラベルでヒアリング練習ができます。',
+      author: 'user-sample',
+      labels: [],
+    });
+    if (i2.ok) state = i2.state;
+    return state;
+  }
   if (preset === 'conflict') {
     let state = createInitialRepo({
       owner: 'gitrole-lab',

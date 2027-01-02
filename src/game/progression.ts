@@ -1,7 +1,8 @@
 /**
- * プレイヤーの進行状況・XP・ランク（Lv.1〜Lv.20）・★評価・全20種実績バッジ・JSONバックアップおよび localStorage 永続化。
+ * プレイヤーの進行状況・XP・ランク（Lv.1〜Lv.25）・★評価・全24種実績バッジ・JSONバックアップおよび localStorage 永続化。
  */
 
+const PROGRESS_STORAGE_KEY_V5 = 'gitrole_quest_progress_v5';
 const PROGRESS_STORAGE_KEY_V4 = 'gitrole_quest_progress_v4';
 const PROGRESS_STORAGE_KEY_V3 = 'gitrole_quest_progress_v3';
 const PROGRESS_STORAGE_KEY_V2 = 'gitrole_quest_progress_v2';
@@ -77,9 +78,14 @@ export const RANKS: ReadonlyArray<{ level: number; title: string; minXp: number 
   { level: 18, title: 'コード監査官', minXp: 7500 },
   { level: 19, title: 'エンタープライズ守護者', minXp: 8000 },
   { level: 20, title: 'GitRoleグランドマスター', minXp: 8500 },
+  { level: 21, title: 'Issueトリアージ官', minXp: 9100 },
+  { level: 22, title: '運用プロセス設計士', minXp: 9700 },
+  { level: 23, title: '障害復旧スペシャリスト', minXp: 10300 },
+  { level: 24, title: 'SREリードエンジニア', minXp: 10900 },
+  { level: 25, title: 'インシデント総司令官', minXp: 11500 },
 ];
 
-const ALL_36_IDS = [
+const ALL_44_IDS = [
   '1-1', '1-2', '1-3', '1-4',
   '2-1', '2-2', '2-3', '2-4',
   '3-1', '3-2', '3-3', '3-4',
@@ -89,6 +95,8 @@ const ALL_36_IDS = [
   '7-1', '7-2', '7-3', '7-4',
   '8-1', '8-2', '8-3', '8-4',
   '9-1', '9-2', '9-3', '9-4',
+  '10-1', '10-2', '10-3', '10-4',
+  '11-1', '11-2', '11-3', '11-4',
 ];
 
 export const ACHIEVEMENTS: ReadonlyArray<AchievementDefinition> = [
@@ -226,11 +234,39 @@ export const ACHIEVEMENTS: ReadonlyArray<AchievementDefinition> = [
     check: (p) => ['9-1', '9-2', '9-3', '9-4'].every((id) => Boolean(p.clearedStages[id])),
   },
   {
+    id: 'issue-triager',
+    title: 'Issueトリアージ名人',
+    description: 'Stage 10-2 で3件の Issue を的確に仕分け・整理した',
+    icon: 'book',
+    check: (p) => Boolean(p.clearedStages['10-2']),
+  },
+  {
+    id: 'world10-clear',
+    title: 'Issue駆動開発マスター',
+    description: 'World 10（10-1〜10-4）をすべてクリアした',
+    icon: 'pr',
+    check: (p) => ['10-1', '10-2', '10-3', '10-4'].every((id) => Boolean(p.clearedStages[id])),
+  },
+  {
+    id: 'restore-hero',
+    title: '誤削除レスキュー隊',
+    description: 'Stage 11-1 で未コミットと過去コミットの両方からファイルを復元した',
+    icon: 'history',
+    check: (p) => Boolean(p.clearedStages['11-1']),
+  },
+  {
+    id: 'world11-clear',
+    title: 'インシデント総司令官',
+    description: 'World 11（11-1〜11-4）を制覇し P0 障害から v5.0.0 を出荷した',
+    icon: 'shield',
+    check: (p) => ['11-1', '11-2', '11-3', '11-4'].every((id) => Boolean(p.clearedStages[id])),
+  },
+  {
     id: 'grand-master',
-    title: '全36ステージ完全制覇',
-    description: 'World 1〜9 の全36ステージをすべてクリアした',
+    title: '全44ステージ完全制覇',
+    description: 'World 1〜11 の全44ステージをすべてクリアした',
     icon: 'crown',
-    check: (p) => ALL_36_IDS.every((id) => Boolean(p.clearedStages[id])),
+    check: (p) => ALL_44_IDS.every((id) => Boolean(p.clearedStages[id])),
   },
 ];
 
@@ -363,7 +399,7 @@ export function exportProgressJson(progress: PlayerProgress): string {
   return JSON.stringify(
     {
       app: 'GitRole Quest',
-      version: 4,
+      version: 5,
       exportedAt: new Date().toISOString(),
       progress,
     },
@@ -386,7 +422,7 @@ export function parseImportedProgressJson(
     if (!source || typeof source !== 'object' || typeof source.clearedStages !== 'object') {
       return { ok: false, error: 'GitRole Quest の有効な進捗JSONではありません。' };
     }
-    const validIds = new Set(ALL_36_IDS);
+    const validIds = new Set(ALL_44_IDS);
     const cleaned: Record<string, StageClearRecord> = {};
     for (const [id, rec] of Object.entries(source.clearedStages ?? {})) {
       if (!validIds.has(id) || !rec || typeof rec !== 'object') continue;
@@ -412,9 +448,9 @@ export function parseImportedProgressJson(
   }
 }
 
-/** 旧28ステージ版（v3）から36ステージ版（v4）へそのまま引き継ぎ */
-function migrateV3Progress(rawV3: string): PlayerProgress {
-  const parsed = JSON.parse(rawV3) as Partial<PlayerProgress>;
+/** 旧28ステージ版（v3）および36ステージ版（v4）から44ステージ版（v5）へそのまま引き継ぎ */
+function migrateSameIdProgress(raw: string): PlayerProgress {
+  const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
   return {
     clearedStages: parsed.clearedStages ?? {},
     unlockAll: Boolean(parsed.unlockAll),
@@ -461,17 +497,23 @@ export function loadProgress(): PlayerProgress {
     if (typeof window === 'undefined' || !window.localStorage) {
       return createEmptyProgress();
     }
-    const rawV4 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V4);
-    if (rawV4) {
-      const parsed = JSON.parse(rawV4) as Partial<PlayerProgress>;
+    const rawV5 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V5);
+    if (rawV5) {
+      const parsed = JSON.parse(rawV5) as Partial<PlayerProgress>;
       return {
         clearedStages: parsed.clearedStages ?? {},
         unlockAll: Boolean(parsed.unlockAll),
       };
     }
+    const rawV4 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V4);
+    if (rawV4) {
+      const migrated = migrateSameIdProgress(rawV4);
+      saveProgress(migrated);
+      return migrated;
+    }
     const rawV3 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V3);
     if (rawV3) {
-      const migrated = migrateV3Progress(rawV3);
+      const migrated = migrateSameIdProgress(rawV3);
       saveProgress(migrated);
       return migrated;
     }
@@ -496,7 +538,7 @@ export function loadProgress(): PlayerProgress {
 export function saveProgress(progress: PlayerProgress): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(PROGRESS_STORAGE_KEY_V4, JSON.stringify(progress));
+    window.localStorage.setItem(PROGRESS_STORAGE_KEY_V5, JSON.stringify(progress));
   } catch {
     // 無視
   }
@@ -505,6 +547,7 @@ export function saveProgress(progress: PlayerProgress): void {
 export function clearProgressStorage(): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V5);
     window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V4);
     window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V3);
     window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V2);
