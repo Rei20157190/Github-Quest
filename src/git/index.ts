@@ -5,5 +5,6 @@ export * from './ignore.ts';
 export * from './engine.ts';
 export * from './advancedOps.ts';
 export * from './bisectOps.ts';
+export * from './issueOps.ts';
 export * from './commandParser.ts';
 export * from './storage.ts';

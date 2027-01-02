@@ -50,6 +50,9 @@ export function loadRepoStateFromStorage(stageId: string): GitRepoState | null {
       remote: {
         ...parsed.remote,
         tags: parsed.remote.tags ?? {},
+        issues: Array.isArray(parsed.remote.issues) ? parsed.remote.issues : [],
+        nextIssueNumber:
+          typeof parsed.remote.nextIssueNumber === 'number' ? parsed.remote.nextIssueNumber : 1,
       },
     };
   } catch {

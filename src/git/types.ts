@@ -116,6 +116,56 @@ export interface GitReflogEntry {
   timestamp: number;
 }
 
+/** Issue の状態 */
+export type IssueStatus = 'open' | 'closed';
+
+/** Issue ラベル種別 */
+export type IssueLabel =
+  | 'bug'
+  | 'incident'
+  | 'enhancement'
+  | 'security'
+  | 'duplicate'
+  | 'needs-repro'
+  | 'documentation';
+
+/** Issue タイムラインイベント種別 */
+export type IssueTimelineEventType =
+  | 'comment'
+  | 'labeled'
+  | 'unlabeled'
+  | 'assigned'
+  | 'unassigned'
+  | 'closed'
+  | 'reopened'
+  | 'closed_by_pr';
+
+/** Issue タイムラインイベント */
+export interface IssueTimelineEvent {
+  id: string;
+  type: IssueTimelineEventType;
+  author: string;
+  authorRole?: string;
+  body: string;
+  timestamp: number;
+  prNumber?: number;
+}
+
+/** GitHub Issues オブジェクト */
+export interface Issue {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  status: IssueStatus;
+  labels: IssueLabel[];
+  assignees: string[];
+  createdAt: number;
+  /** PR マージ（Closes #N など）により自動クローズされた場合の PR 番号 */
+  closedByPrNumber?: number;
+  events: IssueTimelineEvent[];
+}
+
 /** リモートリポジトリ（origin）の状態 */
 export interface GitRemoteState {
   /** リモートブランチ（refs/heads/* -> コミットハッシュ） */
@@ -128,6 +178,10 @@ export interface GitRemoteState {
   pullRequests: PullRequest[];
   /** 次に採番するPR番号 */
   nextPrNumber: number;
+  /** リモート上のIssue一覧 */
+  issues: Issue[];
+  /** 次に採番するIssue番号 */
+  nextIssueNumber: number;
 }
 
 /** ローカル＋リモートを含めたリポジトリ全体状態（JSONシリアライズ可能） */
@@ -284,5 +338,6 @@ export interface CommandExecutionResult {
     deletedRemoteBranch?: string;
     bisectFoundHash?: string;
     squashMerged?: boolean;
+    restoredFromRef?: string;
   };
 }

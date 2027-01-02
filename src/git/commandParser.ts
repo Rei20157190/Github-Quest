@@ -12,6 +12,7 @@ import {
 } from './advancedOps.ts';
 import { gitBisect, gitClean, gitGrep } from './bisectOps.ts';
 import {
+  deleteWorkingFile,
   gitAdd,
   gitBranch,
   gitCherryPick,
@@ -93,14 +94,14 @@ function buildHelpLines(): TerminalLine[] {
     { text: '  git commit [-a] [--amend] [--no-edit] -m ".." コミット作成・直前修正', tone: 'default' },
     { text: '  git diff [--staged|--stat|A B]   変更差分・統計を表示', tone: 'default' },
     { text: '  git branch [-a|-m <新名>|-d/-D]  ブランチ一覧・作成・改名・削除', tone: 'default' },
-    { text: '  git switch [-c|--detach|-] <名>  ブランチ切替・作成・直前復帰', tone: 'default' },
+    { text: '  git switch [-c|--detach|-] <名> [<SHA>] ブランチ切替・作成・SHA復活', tone: 'default' },
     { text: '  git merge [--squash|--no-ff|--abort] <名> マージ・Squash統合・中止', tone: 'default' },
     { text: '  git rebase <ブランチ>            履歴を一直線に付け替え', tone: 'default' },
     { text: '  git fetch / pull [--rebase]      リモート取得・マージ/リベース同期', tone: 'default' },
     { text: '  git push [-u|--force-with-lease|--delete|--tags] リモート送信・削除', tone: 'default' },
     { text: '  git stash [list | pop | drop]    作業中の変更を一時退避・復元', tone: 'default' },
     { text: '  git tag [<名前> | -d <名前>]     リリースタグの作成・一覧・削除', tone: 'default' },
-    { text: '  git restore [--staged] <ファイル> 変更やステージングを取り消す', tone: 'default' },
+    { text: '  git restore [--staged] [--source=<ref>] <file> 変更取消・過去版復元', tone: 'default' },
     { text: '  git reset [--soft|--mixed|--hard] <ref> コミット位置を巻き戻す', tone: 'default' },
     { text: '  git revert <ref>                 履歴を壊さず打ち消しコミットを作成', tone: 'default' },
     { text: '  git cherry-pick <ref>            特定の1コミットだけを移植', tone: 'default' },
@@ -110,7 +111,7 @@ function buildHelpLines(): TerminalLine[] {
     { text: '  git reflog / show / blame        HEAD履歴・詳細差分・行別作成者調査', tone: 'default' },
     { text: '  git mv <元> <先> / git rm <file> ファイル名変更・削除をステージ', tone: 'default' },
     { text: '  git log [--oneline|--graph|--all|--stat|--grep=..|--author=..]', tone: 'default' },
-    { text: '  ls / cat <ファイル> / clear      ファイル確認・画面クリア', tone: 'muted' },
+    { text: '  ls / cat <ファイル> / rm <ファイル> / clear ファイル確認・削除・クリア', tone: 'muted' },
   ];
 }
 
@@ -192,6 +193,32 @@ export function executeCommand(
     };
   }
 
+  if (cmd === 'rm') {
+    const target = args.find((a) => !a.startsWith('-'));
+    if (!target) {
+      return {
+        state,
+        lines: [{ text: 'usage: rm <ファイル名>', tone: 'warning' }],
+        exitCode: 1,
+        action: 'other',
+      };
+    }
+    if (state.workingDir[target] === undefined) {
+      return {
+        state,
+        lines: [{ text: `rm: cannot remove '${target}': No such file or directory`, tone: 'error' }],
+        exitCode: 1,
+        action: 'other',
+      };
+    }
+    return {
+      state: deleteWorkingFile(state, target),
+      lines: [{ text: `ファイルを削除しました: ${target}（復元: git restore ${target}）`, tone: 'muted' }],
+      exitCode: 0,
+      action: 'other',
+    };
+  }
+
   if (cmd !== 'git') {
     return {
       state,
@@ -259,21 +286,31 @@ export function executeCommand(
     case 'switch': {
       const createFlag = subArgs.includes('-c') || subArgs.includes('--create');
       const detachFlag = subArgs.includes('--detach') || subArgs.includes('-d');
-      const target =
-        subArgs.find((a) => a === '-' || !a.startsWith('-')) ?? '';
-      return gitSwitch(state, target, createFlag, { detach: detachFlag });
+      const positional = subArgs.filter((a) => a === '-' || !a.startsWith('-'));
+      const target = positional[0] ?? '';
+      const startPoint = createFlag ? positional[1] : undefined;
+      return gitSwitch(state, target, createFlag, { detach: detachFlag, startPoint });
     }
 
     case 'checkout': {
+      const dashDashIdx = subArgs.indexOf('--');
+      if (dashDashIdx !== -1) {
+        const beforeDash = subArgs.slice(0, dashDashIdx).filter((a) => !a.startsWith('-'));
+        const afterDash = subArgs.slice(dashDashIdx + 1);
+        const sourceRef = beforeDash[0];
+        return gitRestore(state, afterDash, false, sourceRef);
+      }
       const createFlag = subArgs.includes('-b');
-      const target =
-        subArgs.find((a) => a === '-' || !a.startsWith('-')) ?? '';
+      const positional = subArgs.filter((a) => a === '-' || !a.startsWith('-'));
+      const target = positional[0] ?? '';
+      const startPoint = createFlag ? positional[1] : undefined;
       const isExistingBranchOrTracking =
         target === '-' ||
         Boolean(state.branches[target]) ||
         Boolean(state.remoteTracking[target]);
       return gitSwitch(state, target, createFlag, {
         detach: !createFlag && Boolean(target) && !isExistingBranchOrTracking,
+        startPoint,
       });
     }
 
@@ -432,8 +469,29 @@ export function executeCommand(
 
     case 'restore': {
       const staged = subArgs.includes('--staged');
-      const files = subArgs.filter((a) => !a.startsWith('-'));
-      return gitRestore(state, files, staged);
+      let sourceRef: string | undefined;
+      const files: string[] = [];
+      for (let i = 0; i < subArgs.length; i++) {
+        const arg = subArgs[i];
+        if (arg === '--staged') continue;
+        if (arg.startsWith('--source=')) {
+          sourceRef = arg.slice('--source='.length);
+          continue;
+        }
+        if (arg === '--source' || arg === '-s') {
+          sourceRef = subArgs[i + 1];
+          i += 1;
+          continue;
+        }
+        if (arg.startsWith('-s') && arg.length > 2) {
+          sourceRef = arg.slice(2);
+          continue;
+        }
+        if (!arg.startsWith('-')) {
+          files.push(arg);
+        }
+      }
+      return gitRestore(state, files, staged, sourceRef);
     }
 
     case 'reset': {

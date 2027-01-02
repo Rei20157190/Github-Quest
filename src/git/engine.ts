@@ -16,6 +16,7 @@ import {
   threeWayMergeText,
 } from './diff.ts';
 import { isPathIgnored } from './ignore.ts';
+import { extractClosingIssueNumbers } from './issueOps.ts';
 import type {
   CommandExecutionResult,
   FileDiff,
@@ -110,6 +111,8 @@ export function createInitialRepo(options: {
       commits: withRemote ? { [initialHash]: structuredClone(initialCommit) } : {},
       pullRequests: [],
       nextPrNumber: 1,
+      issues: [],
+      nextIssueNumber: 1,
     },
     historyCounter: 1,
     conflictsEncountered: 0,
@@ -545,11 +548,12 @@ export function gitAdd(state: GitRepoState, targets: string[]): CommandExecution
   return { state: next, lines, exitCode: 0, action: 'add' };
 }
 
-/** git restore / git restore --staged */
+/** git restore / git restore --staged / git restore --source=<ref> */
 export function gitRestore(
   state: GitRepoState,
   targets: string[],
   staged: boolean,
+  sourceRef?: string,
 ): CommandExecutionResult {
   if (targets.length === 0) {
     return {
@@ -562,6 +566,63 @@ export function gitRestore(
 
   const next = cloneRepoState(state);
   const headTree = getHeadTree(next);
+
+  // --source=<ref>（または git checkout <ref> -- <file>）による過去コミット/タグからのピンポイント復元
+  if (sourceRef) {
+    const resolvedHash = resolveRef(next, sourceRef);
+    const sourceCommit = resolvedHash ? next.commits[resolvedHash] : undefined;
+    if (!resolvedHash || !sourceCommit) {
+      return {
+        state,
+        lines: [{ text: `fatal: invalid reference: ${sourceRef}`, tone: 'error' }],
+        exitCode: 128,
+        action: 'restore',
+      };
+    }
+    const files = targets.includes('.') ? Object.keys(sourceCommit.tree) : targets;
+    for (const file of files) {
+      const content = sourceCommit.tree[file];
+      if (content === undefined) {
+        return {
+          state,
+          lines: [
+            {
+              text: `error: pathspec '${file}' did not match any file(s) in '${sourceRef}'`,
+              tone: 'error',
+            },
+          ],
+          exitCode: 1,
+          action: 'restore',
+        };
+      }
+      if (staged) {
+        next.index[file] = content;
+      } else {
+        next.workingDir[file] = content;
+      }
+    }
+    return {
+      state: next,
+      lines: [
+        {
+          text: `${sourceRef} (${shortHash(resolvedHash)}) からファイルを復元しました: ${files.join(', ')}`,
+          tone: 'success',
+        },
+        ...(staged
+          ? []
+          : [
+              {
+                text: `ヒント: 復元を記録するには "git add ${files.join(' ')}" → "git commit" を実行してください。`,
+                tone: 'muted' as const,
+              },
+            ]),
+      ],
+      exitCode: 0,
+      action: 'restore',
+      meta: { restoredFromRef: sourceRef, commitHash: resolvedHash },
+    };
+  }
+
   const files =
     targets.includes('.')
       ? Array.from(new Set([...Object.keys(headTree), ...Object.keys(next.index), ...Object.keys(next.workingDir)]))
@@ -953,12 +1014,12 @@ export function gitBranch(
   };
 }
 
-/** git switch / git checkout 実装（-直前ブランチ復帰・--detach / タグ・SHAチェックアウト対応） */
+/** git switch / git checkout 実装（-直前ブランチ復帰・--detach・startPoint指定ブランチ作成対応） */
 export function gitSwitch(
   state: GitRepoState,
   branchName: string,
   createNew: boolean,
-  options: { detach?: boolean } = {},
+  options: { detach?: boolean; startPoint?: string } = {},
 ): CommandExecutionResult {
   if (!branchName) {
     return {
@@ -1014,16 +1075,63 @@ export function gitSwitch(
         action: 'switch',
       };
     }
-    const headHash = getHeadCommitHash(next);
-    next.branches[resolvedTarget] = headHash;
+
+    let baseHash = getHeadCommitHash(next);
+    if (options.startPoint) {
+      const resolvedStart = resolveRef(next, options.startPoint);
+      const startCommit = resolvedStart ? next.commits[resolvedStart] : undefined;
+      if (!resolvedStart || !startCommit) {
+        return {
+          state,
+          lines: [{ text: `fatal: invalid reference: ${options.startPoint}`, tone: 'error' }],
+          exitCode: 128,
+          action: 'switch',
+        };
+      }
+      const st = getWorkingTreeStatus(next);
+      if (st.staged.length > 0 || st.unstaged.length > 0) {
+        return {
+          state,
+          lines: [
+            {
+              text: 'error: 未コミットの変更があるため別コミットからブランチを作成できません。先に stash またはコミットしてください。',
+              tone: 'error',
+            },
+          ],
+          exitCode: 1,
+          action: 'switch',
+        };
+      }
+      baseHash = resolvedStart;
+      next.index = { ...startCommit.tree };
+      next.workingDir = { ...startCommit.tree };
+    }
+
+    next.branches[resolvedTarget] = baseHash;
     if (currentBranch) next.previousBranch = currentBranch;
     next.head = { type: 'branch', branch: resolvedTarget };
+    recordReflog(
+      next,
+      baseHash,
+      options.startPoint ? `checkout: moving to ${resolvedTarget}` : 'checkout',
+      options.startPoint
+        ? `created branch '${resolvedTarget}' at ${options.startPoint}`
+        : `created branch '${resolvedTarget}'`,
+      nextTimestamp(next),
+    );
     return {
       state: next,
-      lines: [{ text: `Switched to a new branch '${resolvedTarget}'`, tone: 'success' }],
+      lines: [
+        {
+          text: options.startPoint
+            ? `Switched to a new branch '${resolvedTarget}' (at ${shortHash(baseHash)})`
+            : `Switched to a new branch '${resolvedTarget}'`,
+          tone: 'success',
+        },
+      ],
       exitCode: 0,
       action: 'switch',
-      meta: { branch: resolvedTarget },
+      meta: { branch: resolvedTarget, commitHash: baseHash },
     };
   }
 
@@ -2242,6 +2350,25 @@ export function mergePullRequest(
     timestamp,
     commitHash: mergeHash,
   });
+
+  // PRタイトル・本文の Closes #N / Fixes #N / Resolves #N に基づき対象 Issue を自動クローズ
+  const closingNumbers = extractClosingIssueNumbers(`${pr.title}\n${pr.description}`);
+  for (const issueNum of closingNumbers) {
+    const issue = next.remote.issues.find((i) => i.number === issueNum && i.status === 'open');
+    if (issue) {
+      issue.status = 'closed';
+      issue.closedByPrNumber = pr.number;
+      issue.events.push({
+        id: `issue-evt-${next.historyCounter}-${issue.events.length + 1}`,
+        type: 'closed_by_pr',
+        author: mergedBy,
+        authorRole: mergedByRole,
+        body: `PR #${pr.number} のマージにより自動クローズされました`,
+        timestamp,
+        prNumber: pr.number,
+      });
+    }
+  }
 
   return { ok: true, state: next, pr };
 }
