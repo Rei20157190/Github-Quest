@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPullRequestReview,
+  closeIssue,
   closePullRequest,
+  commentOnIssue,
+  createIssue,
   createPullRequest,
   executeCommand,
   mergePullRequest,
+  shortHash,
+  toggleIssueAssignee,
+  toggleIssueLabel,
   writeWorkingFile,
 } from '../git/index.ts';
+import { DEV_TIPS, pickTransitionTip } from './devTips.ts';
 import {
   ACHIEVEMENTS,
   calculateStars,
@@ -28,6 +35,7 @@ import {
   simulateIncomingPr,
   simulateTeammateMainUpdate,
 } from './sandbox.ts';
+import { getStageBriefing, getStageTutorialSteps } from './stageGuides.ts';
 import {
   getStageById,
   STAGE_IDS_IN_ORDER,
@@ -36,14 +44,20 @@ import {
   type StageRuntimeFlags,
 } from './stages.ts';
 
-describe('ワールド構成・Lv.20ランク・20実績・バックアップ・役割権限・サンドボックス4プリセット', () => {
-  it('全9ワールド×4サブステージ（1-1〜9-4）の計36ステージとLv.20・20実績が定義され、全ステージの初期状態・ヒント・チップが健全である', () => {
-    expect(WORLDS).toHaveLength(9);
-    expect(STAGES).toHaveLength(36);
+describe('ワールド構成・Lv.25ランク・24実績・Tips/解説ガイド・役割権限・サンドボックス5プリセット', () => {
+  it('全11ワールド×4サブステージ（1-1〜11-4）の計44ステージとLv.25・24実績・24+Tipsが定義され、全ステージの初期状態・解説・案内・ヒント・チップが健全である', () => {
+    expect(WORLDS).toHaveLength(11);
+    expect(STAGES).toHaveLength(44);
     expect(STAGE_IDS_IN_ORDER[0]).toBe('1-1');
-    expect(STAGE_IDS_IN_ORDER[35]).toBe('9-4');
-    expect(RANKS).toHaveLength(20);
-    expect(ACHIEVEMENTS).toHaveLength(20);
+    expect(STAGE_IDS_IN_ORDER[43]).toBe('11-4');
+    expect(RANKS).toHaveLength(25);
+    expect(ACHIEVEMENTS).toHaveLength(24);
+    expect(DEV_TIPS.length).toBeGreaterThanOrEqual(24);
+
+    const tip1 = pickTransitionTip(10);
+    const tip2 = pickTransitionTip();
+    expect(tip1.title.length).toBeGreaterThan(0);
+    expect(tip2.body.length).toBeGreaterThan(0);
 
     const seenIds = new Set<string>();
     STAGES.forEach((stage, idx) => {
@@ -53,6 +67,15 @@ describe('ワールド構成・Lv.20ランク・20実績・バックアップ・
       expect(stage.hints.length).toBeGreaterThanOrEqual(2);
       expect(stage.commandsLearned.length).toBeGreaterThanOrEqual(1);
 
+      const briefing = getStageBriefing(stage);
+      expect(briefing.headline.length).toBeGreaterThan(0);
+      expect(briefing.whyItMatters.length).toBeGreaterThan(0);
+      expect(briefing.keyPoints.length).toBeGreaterThanOrEqual(1);
+      expect(briefing.recommendedTabLabel.length).toBeGreaterThan(0);
+
+      const tutorialSteps = getStageTutorialSteps(stage);
+      expect(tutorialSteps.length).toBeGreaterThanOrEqual(2);
+
       const init = stage.createInitialState();
       const ev = stage.evaluate(init, {});
       expect(ev.isCleared).toBe(false);
@@ -61,7 +84,7 @@ describe('ワールド構成・Lv.20ランク・20実績・バックアップ・
     });
   });
 
-  it('ヒント未使用で★★★、Lv.1〜Lv.20昇格、実績解除、進捗JSONバックアップ往復が正しく動作する', () => {
+  it('ヒント未使用で★★★、Lv.1〜Lv.25昇格、実績解除、進捗JSONバックアップ往復が正しく動作する', () => {
     expect(calculateStars(0)).toBe(3);
     expect(calculateStars(1)).toBe(2);
     expect(calculateStars(2)).toBe(1);
@@ -70,6 +93,7 @@ describe('ワールド構成・Lv.20ランク・20実績・バックアップ・
     expect(getRankInfo(80).level).toBe(2);
     expect(getRankInfo(2500).level).toBe(9);
     expect(getRankInfo(8500).level).toBe(20);
+    expect(getRankInfo(12000).level).toBe(25);
 
     let progress = createEmptyProgress();
     expect(isStageUnlocked(STAGE_IDS_IN_ORDER, '1-1', progress)).toBe(true);
@@ -92,7 +116,7 @@ describe('ワールド構成・Lv.20ランク・20実績・バックアップ・
     expect(parseImportedProgressJson('invalid json').ok).toBe(false);
 
     const unlockedAll = { ...progress, unlockAll: true };
-    expect(isStageUnlocked(STAGE_IDS_IN_ORDER, '9-4', unlockedAll)).toBe(true);
+    expect(isStageUnlocked(STAGE_IDS_IN_ORDER, '11-4', unlockedAll)).toBe(true);
     expect(getAchievementStatuses(progress).some((a) => a.unlocked)).toBe(true);
   });
 
@@ -102,8 +126,11 @@ describe('ワールド構成・Lv.20ランク・20実績・バックアップ・
     expect(getRolePermissions('maintainer').canReviewPullRequest).toBe(true);
   });
 
-  it('フリー演習サンドボックスの4種プリセット・origin/main更新・レビュー用PR生成が動作する', () => {
-    expect(SANDBOX_PRESETS).toHaveLength(4);
+  it('フリー演習サンドボックスの5種プリセット・origin/main更新・レビュー用PR生成が動作する', () => {
+    expect(SANDBOX_PRESETS).toHaveLength(5);
+    expect(SANDBOX_PRESETS.some((p) => p.id === 'incident')).toBe(true);
+    const incidentRepo = createSandboxPresetState('incident');
+    expect(incidentRepo.remote.issues.length).toBeGreaterThanOrEqual(1);
     let repo = createSandboxInitialState();
     expect(getSandboxQuickChips(repo).length).toBeGreaterThan(0);
 
@@ -962,6 +989,250 @@ describe('World 9（9-1〜9-4 エンタープライズ・チーム運用マス�
     state = executeCommand(state, 'git tag v4.0.0').state;
     state = executeCommand(state, 'git push origin v4.0.0').state;
     expect(stage.evaluate(state, runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 10-1: Issue #1 担当アサイン → 誤字修正 → Closes #1 PR自動マージ＆クローズでクリア', () => {
+    const stage = getStageById('10-1')!;
+    let state = stage.createInitialState();
+    const runtime: StageRuntimeFlags = {};
+
+    const assigned = toggleIssueAssignee(state, 1, 'you', 'you');
+    if (!assigned.ok) throw new Error(assigned.error);
+    state = assigned.state;
+
+    state = executeCommand(state, 'git switch -c fix/login-typo').state;
+    state = writeWorkingFile(
+      state,
+      'src/loginButton.ts',
+      'export const LOGIN_BUTTON_LABEL = "Login";\nexport function getLoginLabel(): string {\n  return LOGIN_BUTTON_LABEL;\n}\n',
+    );
+    state = executeCommand(state, 'git add .').state;
+    state = executeCommand(state, 'git commit -m "fix: ログインボタン誤字修正"').state;
+    state = executeCommand(state, 'git push -u origin fix/login-typo').state;
+
+    const pr = createPullRequest(state, {
+      title: 'fix: ログインボタンの誤字を修正',
+      description: 'Closes #1',
+      baseBranch: 'main',
+      headBranch: 'fix/login-typo',
+      author: 'you',
+    });
+    if (!pr.ok) throw new Error(pr.error);
+
+    const bot = stage.onPrCreated!(pr.state, runtime, pr.pr.number)!;
+    expect(stage.evaluate(bot.state, bot.runtime).isCleared).toBe(true);
+    expect(bot.state.remote.issues.find((i) => i.number === 1)?.status).toBe('closed');
+  });
+
+  it('Stage 10-2: 3件の Issue をトリアージ（bug担当 / duplicateクローズ / needs-reproコメント）してクリア', () => {
+    const stage = getStageById('10-2')!;
+    let state = stage.createInitialState();
+
+    const a1 = toggleIssueAssignee(state, 1, 'you', 'you');
+    if (!a1.ok) throw new Error(a1.error);
+    state = a1.state;
+
+    const l2 = toggleIssueLabel(state, 2, 'duplicate', 'you');
+    if (!l2.ok) throw new Error(l2.error);
+    const c2 = closeIssue(l2.state, 2, 'you', '管理者');
+    if (!c2.ok) throw new Error(c2.error);
+    state = c2.state;
+
+    const l3 = toggleIssueLabel(state, 3, 'needs-repro', 'you');
+    if (!l3.ok) throw new Error(l3.error);
+    const m3 = commentOnIssue(l3.state, 3, {
+      author: 'you',
+      authorRole: '管理者',
+      body: '再現手順と環境情報を教えてください。',
+    });
+    if (!m3.ok) throw new Error(m3.error);
+    state = m3.state;
+
+    expect(stage.evaluate(state, {}).isCleared).toBe(true);
+  });
+
+  it('Stage 10-3: 不要変更を git restore で戻し、最小差分 PR（Closes #1）でクリア', () => {
+    const stage = getStageById('10-3')!;
+    let state = stage.createInitialState();
+
+    state = executeCommand(state, 'git restore src/theme.css src/analytics.ts').state;
+    state = executeCommand(state, 'git add src/config.ts').state;
+    state = executeCommand(state, 'git commit -m "fix: TIMEOUT_MSを5000msへ引き上げ"').state;
+    state = executeCommand(state, 'git push -u origin fix/timeout').state;
+
+    const pr = createPullRequest(state, {
+      title: 'fix: タイムアウト値を5000msへ調整',
+      description: 'Closes #1',
+      baseBranch: 'main',
+      headBranch: 'fix/timeout',
+      author: 'you',
+    });
+    if (!pr.ok) throw new Error(pr.error);
+
+    const bot = stage.onPrCreated!(pr.state, {}, pr.pr.number)!;
+    expect(stage.evaluate(bot.state, bot.runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 10-4 (BOSS): 障害 Issue 起票 → git grep → 競合解消 → Closes #1 PRマージでクリア', () => {
+    const stage = getStageById('10-4')!;
+    let state = stage.createInitialState();
+    let runtime: StageRuntimeFlags = {};
+
+    const issue = createIssue(state, {
+      title: 'APIエンドポイントがHTTPのまま',
+      body: 'HTTPS化が必要',
+      author: 'you',
+      labels: ['incident'],
+    });
+    if (!issue.ok) throw new Error(issue.error);
+    state = issue.state;
+
+    const grep = executeCommand(state, 'git grep insecure.local');
+    expect(grep.exitCode).toBe(0);
+    const grepBot = stage.onCommandExecuted!(grep.state, runtime, grep);
+    if (grepBot) {
+      state = grepBot.state;
+      runtime = grepBot.runtime;
+    } else {
+      state = grep.state;
+    }
+
+    state = executeCommand(state, 'git switch -c fix/https-endpoint').state;
+    state = writeWorkingFile(
+      state,
+      'src/client.ts',
+      'export const API_URL = "https://api.secure.example";\nexport const CLIENT_NAME = "gitrole-web";\n',
+    );
+    state = executeCommand(state, 'git add .').state;
+    const commit = executeCommand(state, 'git commit -m "fix: HTTPSエンドポイントへ変更"');
+    const botPush = stage.onCommandExecuted!(commit.state, runtime, commit)!;
+    state = botPush.state;
+    runtime = botPush.runtime;
+
+    const pull = executeCommand(state, 'git pull origin main');
+    expect(pull.exitCode).toBe(1);
+    state = writeWorkingFile(
+      pull.state,
+      'src/client.ts',
+      'export const API_URL = "https://api.secure.example";\nexport const CLIENT_NAME = "gitrole-web-v2";\n',
+    );
+    state = executeCommand(state, 'git add src/client.ts').state;
+    state = executeCommand(state, 'git commit -m "merge: 競合解消"').state;
+    state = executeCommand(state, 'git push -u origin fix/https-endpoint').state;
+
+    const pr = createPullRequest(state, {
+      title: 'fix: APIエンドポイントをHTTPS化',
+      description: 'Closes #1',
+      baseBranch: 'main',
+      headBranch: 'fix/https-endpoint',
+      author: 'you',
+    });
+    if (!pr.ok) throw new Error(pr.error);
+    const merged = mergePullRequest(pr.state, pr.pr.number, 'you', '共同開発');
+    if (!merged.ok) throw new Error(merged.error);
+
+    expect(stage.evaluate(merged.state, runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 11-1: git restore と git restore --source=HEAD~1 で2種類の誤削除を復旧してクリア', () => {
+    const stage = getStageById('11-1')!;
+    let state = stage.createInitialState();
+
+    state = executeCommand(state, 'git restore config/production.json').state;
+    state = executeCommand(state, 'git restore --source=HEAD~1 src/billing.ts').state;
+    state = executeCommand(state, 'git add .').state;
+    state = executeCommand(state, 'git commit -m "fix: 誤削除した重要ファイルを復旧"').state;
+
+    expect(stage.evaluate(state, {}).isCleared).toBe(true);
+  });
+
+  it('Stage 11-2: main への誤コミットを新ブランチへ退避し、main を origin/main へ戻してクリア', () => {
+    const stage = getStageById('11-2')!;
+    let state = stage.createInitialState();
+
+    state = executeCommand(state, 'git switch -c feature/save-work').state;
+    state = executeCommand(state, 'git switch main').state;
+    state = executeCommand(state, 'git reset --hard origin/main').state;
+
+    expect(stage.evaluate(state, {}).isCleared).toBe(true);
+  });
+
+  it('Stage 11-3: reflog から誤削除ブランチを復活し、main 障害コミットを revert & push で止血してクリア', () => {
+    const stage = getStageById('11-3')!;
+    let state = stage.createInitialState();
+    let runtime: StageRuntimeFlags = {};
+
+    const reflog = executeCommand(state, 'git reflog');
+    const rfBot = stage.onCommandExecuted!(reflog.state, runtime, reflog);
+    if (rfBot) {
+      state = rfBot.state;
+      runtime = rfBot.runtime;
+    }
+
+    const lostCommit = Object.values(state.commits).find((c) =>
+      c.message.includes('決済v2モジュール実装'),
+    )!;
+    state = executeCommand(state, `git switch -c rescue/payment-v2 ${shortHash(lostCommit.hash)}`).state;
+    state = executeCommand(state, 'git switch main').state;
+    state = executeCommand(state, 'git revert HEAD').state;
+    state = executeCommand(state, 'git push origin main').state;
+
+    expect(stage.evaluate(state, runtime).isCleared).toBe(true);
+  });
+
+  it('Stage 11-4 (TRUE FINAL BOSS): P0障害Issue起票 → bisect → restore --source → Closes #1 PR → v5.0.0 出荷でクリア', () => {
+    const stage = getStageById('11-4')!;
+    let state = stage.createInitialState();
+
+    const issue = createIssue(state, {
+      title: 'P0: 決済手数料300%課金とlimits.ts誤削除',
+      body: '緊急復旧対応',
+      author: 'you',
+      labels: ['incident'],
+    });
+    if (!issue.ok) throw new Error(issue.error);
+    state = issue.state;
+
+    state = executeCommand(state, 'git bisect start').state;
+    state = executeCommand(state, 'git bisect bad').state;
+    state = executeCommand(state, 'git bisect good v4.0.0').state;
+    let safety = 0;
+    while (state.bisectState && !state.bisectState.foundBadHash && safety < 10) {
+      safety += 1;
+      const isBad = (state.workingDir['src/checkout.ts'] ?? '').includes('3.0');
+      state = executeCommand(state, isBad ? 'git bisect bad' : 'git bisect good').state;
+    }
+    state = executeCommand(state, 'git bisect reset').state;
+
+    state = executeCommand(state, 'git switch -c hotfix/p0-recovery').state;
+    state = executeCommand(state, 'git restore --source=v4.0.0 config/limits.ts').state;
+    state = writeWorkingFile(
+      state,
+      'src/checkout.ts',
+      'export const FEE_RATE = 0.03;\nexport const VERSION = "5.0.0";\n',
+    );
+    state = executeCommand(state, 'git add .').state;
+    state = executeCommand(state, 'git commit -m "fix: P0決済障害とlimits.tsを復旧"').state;
+    state = executeCommand(state, 'git push -u origin hotfix/p0-recovery').state;
+
+    const pr = createPullRequest(state, {
+      title: 'hotfix: P0決済障害の完全復旧',
+      description: 'Closes #1',
+      baseBranch: 'main',
+      headBranch: 'hotfix/p0-recovery',
+      author: 'you',
+    });
+    if (!pr.ok) throw new Error(pr.error);
+    const merged = mergePullRequest(pr.state, pr.pr.number, 'you', '共同開発');
+    if (!merged.ok) throw new Error(merged.error);
+    state = merged.state;
+
+    state = executeCommand(state, 'git switch main').state;
+    state = executeCommand(state, 'git pull origin main').state;
+    state = executeCommand(state, 'git tag v5.0.0').state;
+    state = executeCommand(state, 'git push origin v5.0.0').state;
+
+    expect(stage.evaluate(state, {}).isCleared).toBe(true);
   });
 });
 

@@ -1,19 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkPullRequestMergeable,
+  closeIssue,
   closePullRequest,
+  commentOnIssue,
   commitDirectlyToRemote,
   createInitialRepo,
+  createIssue,
   createPullRequest,
   executeCommand,
+  extractClosingIssueNumbers,
   getCurrentBranch,
   getHeadCommitHash,
   getPullRequestDiff,
   getWorkingTreeStatus,
   hasConflictMarkers,
   mergePullRequest,
+  reopenIssue,
   reopenPullRequest,
   resolveRef,
+  shortHash,
+  toggleIssueAssignee,
+  toggleIssueLabel,
   tokenizeCommand,
   writeWorkingFile,
 } from './index.ts';
@@ -678,6 +686,163 @@ describe('v4拡張Gitエンジン機能（bisect / clean / grep / branch -m,-D /
     const logGrep = executeCommand(repo, 'git log --oneline --grep="api" --author="bob"');
     expect(logGrep.exitCode).toBe(0);
     expect(logGrep.lines.some((l) => l.text.includes('api実装'))).toBe(true);
+  });
+
+  it('git restore --source=HEAD~1 および git checkout HEAD~1 -- <file> で過去コミットから誤削除ファイルを復元できる', () => {
+    let repo = createInitialRepo({
+      repoName: 'restore-src-test',
+      files: {
+        'config/prod.json': '{"env":"production"}\n',
+        'src/billing.ts': 'export const FEE = 0.03;\n',
+      },
+    });
+    repo = executeCommand(repo, 'git rm config/prod.json src/billing.ts').state;
+    repo = executeCommand(repo, 'git commit -m "chore: 誤削除"').state;
+    expect(repo.workingDir['config/prod.json']).toBeUndefined();
+    expect(repo.workingDir['src/billing.ts']).toBeUndefined();
+
+    const r1 = executeCommand(repo, 'git restore --source=HEAD~1 src/billing.ts');
+    expect(r1.exitCode).toBe(0);
+    expect(r1.meta?.restoredFromRef).toBe('HEAD~1');
+    expect(r1.state.workingDir['src/billing.ts']).toContain('FEE = 0.03');
+
+    const r2 = executeCommand(r1.state, 'git checkout HEAD~1 -- config/prod.json');
+    expect(r2.exitCode).toBe(0);
+    expect(r2.state.workingDir['config/prod.json']).toContain('"production"');
+
+    const committed = executeCommand(
+      executeCommand(r2.state, 'git add .').state,
+      'git commit -m "fix: 復元"',
+    );
+    expect(committed.exitCode).toBe(0);
+    const headTree = committed.state.commits[getHeadCommitHash(committed.state)].tree;
+    expect(headTree['src/billing.ts']).toContain('FEE = 0.03');
+    expect(headTree['config/prod.json']).toContain('"production"');
+  });
+
+  it('git switch -c <branch> <SHA> で誤削除したブランチを reflog のコミット SHA から復活できる', () => {
+    let repo = createInitialRepo({
+      repoName: 'rescue-branch-test',
+      files: { 'index.ts': 'export const v = 1;\n' },
+    });
+    repo = executeCommand(repo, 'git switch -c feature/lost').state;
+    repo = writeWorkingFile(repo, 'src/lost.ts', 'export const SAVED = true;\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "feat: lost work"').state;
+    const lostHash = getHeadCommitHash(repo);
+
+    repo = executeCommand(repo, 'git switch main').state;
+    const del = executeCommand(repo, 'git branch -D feature/lost');
+    expect(del.exitCode).toBe(0);
+    repo = del.state;
+    expect(repo.branches['feature/lost']).toBeUndefined();
+
+    // reflog には SHA が残っている
+    const reflog = executeCommand(repo, 'git reflog');
+    expect(reflog.lines.some((l) => l.text.includes(shortHash(lostHash)))).toBe(true);
+
+    const rescue = executeCommand(repo, `git switch -c rescue/lost ${shortHash(lostHash)}`);
+    expect(rescue.exitCode).toBe(0);
+    expect(getCurrentBranch(rescue.state)).toBe('rescue/lost');
+    expect(getHeadCommitHash(rescue.state)).toBe(lostHash);
+    expect(rescue.state.workingDir['src/lost.ts']).toContain('SAVED = true');
+  });
+
+  it('Issues の作成・コメント・ラベル切替・担当アサイン・クローズ・再オープンが正しく動作する', () => {
+    const init = createInitialRepo({
+      repoName: 'issue-crud-test',
+      files: { 'README.md': '# Issue CRUD\n' },
+    });
+
+    const created = createIssue(init, {
+      title: '検索バーのバグ',
+      body: '0件のときクラッシュする',
+      author: 'qa-bot',
+      labels: ['bug'],
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.issue.number).toBe(1);
+    let repo = created.state;
+
+    const labeled = toggleIssueLabel(repo, 1, 'incident', 'you');
+    expect(labeled.ok).toBe(true);
+    if (!labeled.ok) return;
+    expect(labeled.issue.labels).toContain('incident');
+    repo = labeled.state;
+
+    const assigned = toggleIssueAssignee(repo, 1, 'you', 'you');
+    expect(assigned.ok).toBe(true);
+    if (!assigned.ok) return;
+    expect(assigned.issue.assignees).toEqual(['you']);
+    repo = assigned.state;
+
+    const commented = commentOnIssue(repo, 1, {
+      author: 'you',
+      authorRole: '管理者',
+      body: '調査開始します',
+    });
+    expect(commented.ok).toBe(true);
+    if (!commented.ok) return;
+    expect(commented.issue.events.some((e) => e.type === 'comment' && e.body === '調査開始します')).toBe(
+      true,
+    );
+    repo = commented.state;
+
+    const closed = closeIssue(repo, 1, 'you', '管理者', '対応完了');
+    expect(closed.ok).toBe(true);
+    if (!closed.ok) return;
+    expect(closed.issue.status).toBe('closed');
+    repo = closed.state;
+
+    const reopened = reopenIssue(repo, 1, 'you', '管理者');
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) return;
+    expect(reopened.issue.status).toBe('open');
+  });
+
+  it('mergePullRequest は PR 本文の Closes #1 / Fixes #2 を検出して該当 Open Issue を自動クローズする', () => {
+    expect(extractClosingIssueNumbers('Closes #1, fixes #2 and resolves #10')).toEqual([1, 2, 10]);
+
+    let repo = createInitialRepo({
+      repoName: 'auto-close-test',
+      files: { 'src/app.ts': 'export const ok = false;\n' },
+    });
+    const i1 = createIssue(repo, { title: 'Bug 1', body: 'd1', author: 'qa', labels: ['bug'] });
+    if (!i1.ok) throw new Error(i1.error);
+    const i2 = createIssue(i1.state, { title: 'Bug 2', body: 'd2', author: 'qa', labels: ['bug'] });
+    if (!i2.ok) throw new Error(i2.error);
+    const i3 = createIssue(i2.state, { title: 'Other', body: 'd3', author: 'qa', labels: ['enhancement'] });
+    if (!i3.ok) throw new Error(i3.error);
+    repo = i3.state;
+
+    repo = executeCommand(repo, 'git switch -c fix/bugs').state;
+    repo = writeWorkingFile(repo, 'src/app.ts', 'export const ok = true;\n');
+    repo = executeCommand(repo, 'git add .').state;
+    repo = executeCommand(repo, 'git commit -m "fix: bugs"').state;
+    repo = executeCommand(repo, 'git push -u origin fix/bugs').state;
+
+    const pr = createPullRequest(repo, {
+      title: 'fix: 2件のバグ修正',
+      description: 'Closes #1\nFixes #2',
+      baseBranch: 'main',
+      headBranch: 'fix/bugs',
+      author: 'you',
+    });
+    if (!pr.ok) throw new Error(pr.error);
+
+    const merged = mergePullRequest(pr.state, pr.pr.number, 'reviewer', '管理者');
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+
+    const after1 = merged.state.remote.issues.find((i) => i.number === 1);
+    const after2 = merged.state.remote.issues.find((i) => i.number === 2);
+    const after3 = merged.state.remote.issues.find((i) => i.number === 3);
+    expect(after1?.status).toBe('closed');
+    expect(after1?.closedByPrNumber).toBe(pr.pr.number);
+    expect(after2?.status).toBe('closed');
+    expect(after2?.closedByPrNumber).toBe(pr.pr.number);
+    expect(after3?.status).toBe('open');
   });
 });
 
