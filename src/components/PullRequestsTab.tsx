@@ -997,12 +997,27 @@ function RequestChangesForm({
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
 }) {
-  const templates = [
-    '秘密鍵（シークレットキー）が直書きされています。環境変数へ切り替えて再Pushしてください。',
-    'SQL文字列連結による SQLインジェクション脆弱性があります。プレースホルダ（?）によるパラメータバインドへ修正してください。',
-    'innerHTML にユーザー入力を直接代入しており XSS 脆弱性があります。textContent へ修正してください。',
-    '計算ロジックにバグが見つかりました（割引が加算されています）。差分を確認して修正をお願いします。',
-    '重要なファイルが誤って削除されています。この変更はマージできません。',
+  const templates: Array<{ label: string; body: string }> = [
+    {
+      label: '秘密鍵の直書き指摘',
+      body: '秘密鍵（シークレットキー）が直書きされています。環境変数へ切り替えて再Pushしてください。',
+    },
+    {
+      label: 'SQLインジェクション指摘',
+      body: 'SQL文字列連結による SQLインジェクション脆弱性があります。プレースホルダ（?）によるパラメータバインドへ修正してください。',
+    },
+    {
+      label: 'XSS（innerHTML）指摘',
+      body: 'innerHTML にユーザー入力を直接代入しており XSS 脆弱性があります。textContent へ修正してください。',
+    },
+    {
+      label: '割引計算バグ指摘',
+      body: '計算ロジックにバグが見つかりました（割引が加算されています）。差分を確認して修正をお願いします。',
+    },
+    {
+      label: '重要ファイル誤削除指摘',
+      body: '重要なファイルが誤って削除されています。この変更はマージできません。',
+    },
   ];
 
   return (
@@ -1016,12 +1031,12 @@ function RequestChangesForm({
       <div className="flex flex-wrap gap-1.5">
         {templates.map((tpl) => (
           <button
-            key={tpl}
+            key={tpl.label}
             type="button"
-            onClick={() => onChange(tpl)}
+            onClick={() => onChange(tpl.body)}
             className="rounded-full border border-[#30363d] bg-[#161b22] px-2.5 py-1 text-[11px] text-[#8b949e] hover:border-[#58a6ff] hover:text-[#e6edf3] transition-colors"
           >
-            定型文を挿入: {tpl.slice(0, 22)}...
+            定型文: {tpl.label}
           </button>
         ))}
       </div>
