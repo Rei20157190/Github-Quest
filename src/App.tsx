@@ -589,7 +589,7 @@ export default function App() {
       if (!session || !activeStage) return { ok: false, error: 'ステージが選択されていません。' };
 
       if (activeStage.beforeMergeGuard) {
-        const guard = activeStage.beforeMergeGuard(session.repoState, prNumber);
+        const guard = activeStage.beforeMergeGuard(session.repoState, prNumber, strategy);
         if (!guard.allowed) {
           pushToasts([
             {

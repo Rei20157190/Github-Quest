@@ -1,7 +1,8 @@
 /**
- * プレイヤーの進行状況・XP・ランク（Lv.1〜Lv.15）・★評価・全14種実績バッジおよび localStorage 永続化。
+ * プレイヤーの進行状況・XP・ランク（Lv.1〜Lv.20）・★評価・全20種実績バッジ・JSONバックアップおよび localStorage 永続化。
  */
 
+const PROGRESS_STORAGE_KEY_V4 = 'gitrole_quest_progress_v4';
 const PROGRESS_STORAGE_KEY_V3 = 'gitrole_quest_progress_v3';
 const PROGRESS_STORAGE_KEY_V2 = 'gitrole_quest_progress_v2';
 const PROGRESS_STORAGE_KEY_V1 = 'gitrole_quest_progress_v1';
@@ -31,7 +32,19 @@ export interface AchievementDefinition {
   id: string;
   title: string;
   description: string;
-  icon: 'seed' | 'star' | 'book' | 'branch' | 'pr' | 'shield' | 'conflict' | 'crown' | 'history' | 'rocket';
+  icon:
+    | 'seed'
+    | 'star'
+    | 'book'
+    | 'branch'
+    | 'pr'
+    | 'shield'
+    | 'conflict'
+    | 'crown'
+    | 'history'
+    | 'rocket'
+    | 'bug'
+    | 'zap';
   check: (progress: PlayerProgress) => boolean;
 }
 
@@ -58,10 +71,15 @@ export const RANKS: ReadonlyArray<{ level: number; title: string; minXp: number 
   { level: 12, title: '履歴修復エンジニア', minXp: 4250 },
   { level: 13, title: 'タイムトラベラー', minXp: 4850 },
   { level: 14, title: 'リベース達人', minXp: 5450 },
-  { level: 15, title: 'GitRoleレジェンド', minXp: 6000 },
+  { level: 15, title: 'フラッグシップ指揮官', minXp: 6000 },
+  { level: 16, title: 'ブランチ衛生師', minXp: 6500 },
+  { level: 17, title: '二分探索名探偵', minXp: 7000 },
+  { level: 18, title: 'コード監査官', minXp: 7500 },
+  { level: 19, title: 'エンタープライズ守護者', minXp: 8000 },
+  { level: 20, title: 'GitRoleグランドマスター', minXp: 8500 },
 ];
 
-const ALL_28_IDS = [
+const ALL_36_IDS = [
   '1-1', '1-2', '1-3', '1-4',
   '2-1', '2-2', '2-3', '2-4',
   '3-1', '3-2', '3-3', '3-4',
@@ -69,6 +87,8 @@ const ALL_28_IDS = [
   '5-1', '5-2', '5-3', '5-4',
   '6-1', '6-2', '6-3', '6-4',
   '7-1', '7-2', '7-3', '7-4',
+  '8-1', '8-2', '8-3', '8-4',
+  '9-1', '9-2', '9-3', '9-4',
 ];
 
 export const ACHIEVEMENTS: ReadonlyArray<AchievementDefinition> = [
@@ -92,6 +112,13 @@ export const ACHIEVEMENTS: ReadonlyArray<AchievementDefinition> = [
     description: '累計★を 30 個以上獲得した',
     icon: 'star',
     check: (p) => getTotalStars(p) >= 30,
+  },
+  {
+    id: 'star-hunter-75',
+    title: 'スターマスター',
+    description: '累計★を 75 個以上獲得した',
+    icon: 'star',
+    check: (p) => getTotalStars(p) >= 75,
   },
   {
     id: 'world1-clear',
@@ -164,11 +191,46 @@ export const ACHIEVEMENTS: ReadonlyArray<AchievementDefinition> = [
     check: (p) => ['7-1', '7-2', '7-3', '7-4'].every((id) => Boolean(p.clearedStages[id])),
   },
   {
+    id: 'force-lease-pro',
+    title: '安全リベース職人',
+    description: 'Stage 8-2 で pull --rebase と --force-with-lease 更新を完遂した',
+    icon: 'zap',
+    check: (p) => Boolean(p.clearedStages['8-2']),
+  },
+  {
+    id: 'bisect-detective',
+    title: '二分探索名探偵',
+    description: 'Stage 8-4 で git bisect によりバグ混入コミットを特定した',
+    icon: 'bug',
+    check: (p) => Boolean(p.clearedStages['8-4']),
+  },
+  {
+    id: 'world8-clear',
+    title: '履歴コントロール達人',
+    description: 'World 8（8-1〜8-4）をすべてクリアした',
+    icon: 'zap',
+    check: (p) => ['8-1', '8-2', '8-3', '8-4'].every((id) => Boolean(p.clearedStages[id])),
+  },
+  {
+    id: 'sqli-defender',
+    title: 'エンタープライズ守護者',
+    description: 'Stage 9-3 で SQLインジェクションと .env 流出を完全阻止した',
+    icon: 'shield',
+    check: (p) => Boolean(p.clearedStages['9-3']),
+  },
+  {
+    id: 'world9-clear',
+    title: 'エンタープライズ指揮官',
+    description: 'World 9（9-1〜9-4）を制覇し v4.0.0 を出荷した',
+    icon: 'rocket',
+    check: (p) => ['9-1', '9-2', '9-3', '9-4'].every((id) => Boolean(p.clearedStages[id])),
+  },
+  {
     id: 'grand-master',
-    title: '全28ステージ完全制覇',
-    description: 'World 1〜7 の全28ステージをすべてクリアした',
+    title: '全36ステージ完全制覇',
+    description: 'World 1〜9 の全36ステージをすべてクリアした',
     icon: 'crown',
-    check: (p) => ALL_28_IDS.every((id) => Boolean(p.clearedStages[id])),
+    check: (p) => ALL_36_IDS.every((id) => Boolean(p.clearedStages[id])),
   },
 ];
 
@@ -296,25 +358,78 @@ export function recordStageClear(
   };
 }
 
-/** 旧15ステージ版（v2）から28ステージ版（v3）へ安全にマッピング引継ぎ */
+/** 進捗データをバックアップ用JSON文字列へシリアライズする */
+export function exportProgressJson(progress: PlayerProgress): string {
+  return JSON.stringify(
+    {
+      app: 'GitRole Quest',
+      version: 4,
+      exportedAt: new Date().toISOString(),
+      progress,
+    },
+    null,
+    2,
+  );
+}
+
+/** バックアップJSON文字列を検証してPlayerProgressへ復元する */
+export function parseImportedProgressJson(
+  raw: string,
+): { ok: true; progress: PlayerProgress } | { ok: false; error: string } {
+  try {
+    const parsed = JSON.parse(raw) as {
+      progress?: Partial<PlayerProgress>;
+      clearedStages?: Record<string, StageClearRecord>;
+      unlockAll?: boolean;
+    };
+    const source = parsed.progress ?? parsed;
+    if (!source || typeof source !== 'object' || typeof source.clearedStages !== 'object') {
+      return { ok: false, error: 'GitRole Quest の有効な進捗JSONではありません。' };
+    }
+    const validIds = new Set(ALL_36_IDS);
+    const cleaned: Record<string, StageClearRecord> = {};
+    for (const [id, rec] of Object.entries(source.clearedStages ?? {})) {
+      if (!validIds.has(id) || !rec || typeof rec !== 'object') continue;
+      const stars = rec.stars === 3 ? 3 : rec.stars === 2 ? 2 : 1;
+      const xpEarned = typeof rec.xpEarned === 'number' && rec.xpEarned >= 0 ? rec.xpEarned : 0;
+      const clearedAt = typeof rec.clearedAt === 'number' ? rec.clearedAt : Date.now();
+      cleaned[id] = {
+        stars,
+        xpEarned,
+        commandsCount: typeof rec.commandsCount === 'number' ? rec.commandsCount : undefined,
+        clearedAt,
+      };
+    }
+    return {
+      ok: true,
+      progress: {
+        clearedStages: cleaned,
+        unlockAll: Boolean(source.unlockAll),
+      },
+    };
+  } catch {
+    return { ok: false, error: 'JSONの解析に失敗しました。ファイル形式を確認してください。' };
+  }
+}
+
+/** 旧28ステージ版（v3）から36ステージ版（v4）へそのまま引き継ぎ */
+function migrateV3Progress(rawV3: string): PlayerProgress {
+  const parsed = JSON.parse(rawV3) as Partial<PlayerProgress>;
+  return {
+    clearedStages: parsed.clearedStages ?? {},
+    unlockAll: Boolean(parsed.unlockAll),
+  };
+}
+
+/** 旧15ステージ版（v2）から引き継ぎ */
 function migrateV2Progress(rawV2: string): PlayerProgress {
   const parsed = JSON.parse(rawV2) as Partial<PlayerProgress>;
   const mapV2ToV3: Record<string, string> = {
-    '1-1': '1-1',
-    '1-2': '1-2',
-    '1-3': '1-4',
-    '2-1': '2-1',
-    '2-2': '2-2',
-    '2-3': '2-4',
-    '3-1': '3-1',
-    '3-2': '3-2',
-    '3-3': '3-4',
-    '4-1': '4-1',
-    '4-2': '4-2',
-    '4-3': '4-4',
-    '5-1': '5-1',
-    '5-2': '5-2',
-    '5-3': '5-4',
+    '1-1': '1-1', '1-2': '1-2', '1-3': '1-4',
+    '2-1': '2-1', '2-2': '2-2', '2-3': '2-4',
+    '3-1': '3-1', '3-2': '3-2', '3-3': '3-4',
+    '4-1': '4-1', '4-2': '4-2', '4-3': '4-4',
+    '5-1': '5-1', '5-2': '5-2', '5-3': '5-4',
   };
   const clearedStages: Record<string, StageClearRecord> = {};
   for (const [oldId, rec] of Object.entries(parsed.clearedStages ?? {})) {
@@ -346,13 +461,19 @@ export function loadProgress(): PlayerProgress {
     if (typeof window === 'undefined' || !window.localStorage) {
       return createEmptyProgress();
     }
-    const rawV3 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V3);
-    if (rawV3) {
-      const parsed = JSON.parse(rawV3) as Partial<PlayerProgress>;
+    const rawV4 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V4);
+    if (rawV4) {
+      const parsed = JSON.parse(rawV4) as Partial<PlayerProgress>;
       return {
         clearedStages: parsed.clearedStages ?? {},
         unlockAll: Boolean(parsed.unlockAll),
       };
+    }
+    const rawV3 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V3);
+    if (rawV3) {
+      const migrated = migrateV3Progress(rawV3);
+      saveProgress(migrated);
+      return migrated;
     }
     const rawV2 = window.localStorage.getItem(PROGRESS_STORAGE_KEY_V2);
     if (rawV2) {
@@ -375,7 +496,7 @@ export function loadProgress(): PlayerProgress {
 export function saveProgress(progress: PlayerProgress): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(PROGRESS_STORAGE_KEY_V3, JSON.stringify(progress));
+    window.localStorage.setItem(PROGRESS_STORAGE_KEY_V4, JSON.stringify(progress));
   } catch {
     // 無視
   }
@@ -384,6 +505,7 @@ export function saveProgress(progress: PlayerProgress): void {
 export function clearProgressStorage(): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V4);
     window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V3);
     window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V2);
     window.localStorage.removeItem(PROGRESS_STORAGE_KEY_V1);

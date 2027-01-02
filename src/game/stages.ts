@@ -6,11 +6,13 @@ import { WORLD_4, WORLD_4_STAGES } from './worlds/world4.ts';
 import { WORLD_5, WORLD_5_STAGES } from './worlds/world5.ts';
 import { WORLD_6, WORLD_6_STAGES } from './worlds/world6.ts';
 import { WORLD_7, WORLD_7_STAGES } from './worlds/world7.ts';
+import { WORLD_8, WORLD_8_STAGES } from './worlds/world8.ts';
+import { WORLD_9, WORLD_9_STAGES } from './worlds/world9.ts';
 
 export * from './stageTypes.ts';
 
-/** 全7ワールド一覧 */
-export const WORLDS: ReadonlyArray<WorldDefinition> = [
+/** 全9ワールド構成（World 1〜9 × 各4サブステージ = 計36ステージ） */
+export const WORLDS: WorldDefinition[] = [
   WORLD_1,
   WORLD_2,
   WORLD_3,
@@ -18,10 +20,12 @@ export const WORLDS: ReadonlyArray<WorldDefinition> = [
   WORLD_5,
   WORLD_6,
   WORLD_7,
+  WORLD_8,
+  WORLD_9,
 ];
 
-/** 全28ステージ（1-1〜7-4）一覧 */
-export const STAGES: ReadonlyArray<StageDefinition> = [
+/** 全36ステージ（1-1〜9-4）の順序付き一覧 */
+export const STAGES: StageDefinition[] = [
   ...WORLD_1_STAGES,
   ...WORLD_2_STAGES,
   ...WORLD_3_STAGES,
@@ -29,14 +33,12 @@ export const STAGES: ReadonlyArray<StageDefinition> = [
   ...WORLD_5_STAGES,
   ...WORLD_6_STAGES,
   ...WORLD_7_STAGES,
+  ...WORLD_8_STAGES,
+  ...WORLD_9_STAGES,
 ];
 
 export const STAGE_IDS_IN_ORDER: string[] = STAGES.map((s) => s.id);
 
 export function getStageById(stageId: string): StageDefinition | undefined {
   return STAGES.find((s) => s.id === stageId);
-}
-
-export function getWorldById(worldId: number): WorldDefinition | undefined {
-  return WORLDS.find((w) => w.id === worldId);
 }

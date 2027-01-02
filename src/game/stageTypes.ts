@@ -26,8 +26,10 @@ export interface StageRuntimeFlags {
   botFixedPr?: boolean;
   /** Stage 5-2 / 5-3 / 5-4 / 7-4: 別メンバーBotが origin/main を先行更新済みかどうか */
   teammateBotPushed?: boolean;
-  /** Stage 6-4 / 7-3: reflog や blame / show を調査実行したかどうか */
+  /** Stage 6-4 / 7-3 / 9-1: reflog・blame・grep・show 等で調査実行したかどうか */
   inspectedHistory?: boolean;
+  /** Stage 8-3: git merge --squash を実行したかどうか */
+  usedSquashMerge?: boolean;
 }
 
 /** チェックリスト1項目 */
@@ -63,11 +65,11 @@ export interface BotEventResult {
 /** ステージ定義インターフェース */
 export interface StageDefinition {
   id: string;
-  /** 表示用コード（例: 1-1, 3-2, 7-4） */
+  /** 表示用コード（例: 1-1, 3-2, 9-4） */
   code: string;
   worldId: number;
   stepInWorld: number;
-  /** 通し番号（1〜28） */
+  /** 通し番号（1〜36） */
   number: number;
   /** 難易度（1: 基礎 / 2: 実践 / 3: 応用・ボス） */
   difficulty: 1 | 2 | 3;
@@ -85,10 +87,11 @@ export interface StageDefinition {
   createInitialState: () => GitRepoState;
   getQuickChips: (state: GitRepoState, runtime: StageRuntimeFlags) => QuickCommandChip[];
   evaluate: (state: GitRepoState, runtime: StageRuntimeFlags) => StageEvaluation;
-  /** マージ前ガード（秘密鍵流出・XSS・ロジックバグ・重要ファイル誤削除の防止） */
+  /** マージ前ガード（秘密鍵流出・XSS・SQLi・Squash方式チェック・重要ファイル誤削除の防止） */
   beforeMergeGuard?: (
     state: GitRepoState,
     prNumber: number,
+    strategy?: 'merge' | 'squash',
   ) => { allowed: boolean; reason?: string };
   /** Botイベント：PR作成時 */
   onPrCreated?: (

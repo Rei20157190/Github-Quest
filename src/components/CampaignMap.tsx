@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Award,
   BookOpen,
+  Bug,
   CheckCircle2,
   Crown,
   Flame,
@@ -20,6 +21,7 @@ import {
   Terminal,
   Trophy,
   Unlock,
+  Zap,
 } from 'lucide-react';
 import {
   getAchievementStatuses,
@@ -62,12 +64,16 @@ function AchievementIcon({ icon }: { icon: AchievementStatus['icon'] }) {
       return <History className="h-4 w-4" />;
     case 'rocket':
       return <Rocket className="h-4 w-4" />;
+    case 'bug':
+      return <Bug className="h-4 w-4" />;
+    case 'zap':
+      return <Zap className="h-4 w-4" />;
     case 'crown':
       return <Crown className="h-4 w-4" />;
   }
 }
 
-/** 起動時に表示するワールド別キャンペーンマップ（World 1〜7 × 1-1〜7-4 全28ステージ・実績バッジ・自由解放トグル） */
+/** 起動時に表示するワールド別キャンペーンマップ（World 1〜9 × 1-1〜9-4 全36ステージ・実績バッジ・自由解放トグル） */
 export function CampaignMap({
   progress,
   onSelectStage,
@@ -114,7 +120,7 @@ export function CampaignMap({
                   GitRole Quest
                 </h1>
                 <p className="text-xs text-[#8b949e]">
-                  全{WORLDS.length}ワールド・{STAGES.length}ステージ（1-1〜7-4）で実践 Git と「開発者 ⇄ 管理者」を体得
+                  全{WORLDS.length}ワールド・{STAGES.length}ステージ（1-1〜9-4）で実践 Git と「開発者 ⇄ 管理者」を体得
                 </p>
               </div>
             </div>
